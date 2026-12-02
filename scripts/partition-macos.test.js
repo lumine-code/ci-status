@@ -108,10 +108,9 @@ function waveBlock(index) {
 function enabled(block, index, options = {}) {
   const line = block.match(/^    if: \$\{\{ ([^\n]+) \}\}$/m);
   assert(line, "evaluate the actual workflow condition");
-  const expression = line[1].replace(
-      /needs\.plan\.outputs\.([a-zA-Z0-9-]+)/g,
-      (_, key) => `needs.plan.outputs[${JSON.stringify(key)}]`,
-    ),
+  const expression = line[1]
+      .replace(/needs\.plan\.outputs\.([a-zA-Z0-9-]+)/g, (_, key) => `needs.plan.outputs[${JSON.stringify(key)}]`)
+      .replace("needs.editor-macos", 'needs["editor-macos"]'),
     needs = {
       plan: {
         outputs: {
@@ -167,11 +166,18 @@ test("a genuine preceding wave failure does not skip later non-cancelled coverag
     assert(block.includes("!cancelled()"));
     assert.equal(enabled(block, index, { previous: "failure" }), true);
     assert.equal(enabled(block, index, { previous: "skipped" }), true);
-    assert.equal(enabled(block, index, { editor: "failure" }), true);
     assert.equal(
       enabled(block, index, { previous: "failure", cancelled: true }),
       false,
     );
+  }
+});
+
+test("the macOS editor build must succeed before any package matrix expands", () => {
+  for (let index = 1; index <= 4; index++) {
+    for (const editor of ["failure", "cancelled", "skipped"]) {
+      assert.equal(enabled(waveBlock(index), index, { editor }), false);
+    }
   }
 });
 

@@ -157,6 +157,7 @@ test("each package matrix waits for its own editor build and uses its artifact",
     const specs = job(`specs-${platform}`);
     assert.match(editor, /^    needs: plan$/m);
     assert(specs.includes(`needs: [plan, editor-${platform}]`));
+    assert(specs.includes(`needs.editor-${platform}.result == 'success'`));
     assert(editor.includes(`os: [${runner}]`));
     assert(specs.includes(`os: [${runner}]`));
   }
@@ -164,6 +165,8 @@ test("each package matrix waits for its own editor build and uses its artifact",
   assert(job("editor-macos").includes(macosMatrix));
   for (let index = 1; index <= 4; index++) {
     const macos = job(`specs-macos-${index}`);
+    assert(macos.includes("needs.editor-macos.result == 'success'"));
+    assert.doesNotMatch(macos, /needs\.specs-macos-\d+\.result/);
     assert(macos.includes("needs.plan.outputs.macos-platforms != ''"));
     assert(macos.includes("needs.plan.outputs.macos-platforms != '[]'"));
     assert(macos.includes(macosMatrix));
@@ -173,19 +176,23 @@ test("each package matrix waits for its own editor build and uses its artifact",
 });
 
 test("the editor builds and package jobs preserve platform and plan eligibility", () => {
-  function enabled(jobName, selected, count = "2", cancelled = false) {
+  function enabled(jobName, selected, count = "2", cancelled = false, editorResult = "success") {
     const condition = job(jobName).match(/^    if: \$\{\{ (.*) \}\}$/m);
     assert(condition, jobName);
     return vm.runInNewContext(
-      condition[1].replaceAll(
-        "outputs.macos-platforms",
-        'outputs["macos-platforms"]',
-      ),
+      condition[1].replace(/\.([a-z]+(?:-[a-z0-9]+)+)/g, '["$1"]'),
       {
         needs: {
+          "editor-linux": { result: editorResult },
+          "editor-macos": { result: editorResult },
+          "editor-windows": { result: editorResult },
           plan: {
             outputs: {
               count,
+              "macos-wave-1": '["fixture"]',
+              "macos-wave-2": '["fixture"]',
+              "macos-wave-3": '["fixture"]',
+              "macos-wave-4": '["fixture"]',
               platforms: selected ? JSON.stringify(selected) : "",
               "macos-platforms": selected
                 ? JSON.stringify(
@@ -208,7 +215,8 @@ test("the editor builds and package jobs preserve platform and plan eligibility"
     ["windows", ["windows-latest"]],
   ]) {
     const jobs = [`editor-${platform}`];
-    if (platform !== "macos") jobs.push(`specs-${platform}`);
+    if (platform === "macos") jobs.push("specs-macos-1", "specs-macos-2", "specs-macos-3", "specs-macos-4");
+    else jobs.push(`specs-${platform}`);
     const otherRunners = DEFAULT_PLATFORMS.filter(
       (runner) => !runners.includes(runner),
     );
@@ -220,6 +228,11 @@ test("the editor builds and package jobs preserve platform and plan eligibility"
       assert.equal(enabled(jobName, DEFAULT_PLATFORMS, "0"), false);
       assert.equal(enabled(jobName, null, ""), false);
       assert.equal(enabled(jobName, DEFAULT_PLATFORMS, "2", true), false);
+      if (jobName.startsWith("specs-")) {
+        for (const outcome of ["failure", "cancelled", "skipped"]) {
+          assert.equal(enabled(jobName, DEFAULT_PLATFORMS, "2", false, outcome), false);
+        }
+      }
     }
   }
 });

@@ -249,7 +249,7 @@ jobs:
     needs: [plan, editor-linux]
     # A failed build can still produce package setup failure receipts. Let its
     # platform's jobs run unless the workflow was cancelled.
-    if: ${{ !cancelled() && needs.plan.outputs.count > 0 && contains(fromJSON(needs.plan.outputs.platforms), 'ubuntu-latest') }}
+    if: ${{ !cancelled() && needs.editor-linux.result == 'success' && needs.plan.outputs.count > 0 && contains(fromJSON(needs.plan.outputs.platforms), 'ubuntu-latest') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -408,7 +408,7 @@ jobs:
   specs-macos-1:
     name: ${{ matrix.package }} (macOS)
     needs: [plan, editor-macos]
-    if: ${{ !cancelled() && needs.plan.outputs.count > 0 && needs.plan.outputs.macos-platforms != '' && needs.plan.outputs.macos-platforms != '[]' && needs.plan.outputs.macos-wave-1 != '' && needs.plan.outputs.macos-wave-1 != '[]' }}
+    if: ${{ !cancelled() && needs.editor-macos.result == 'success' && needs.plan.outputs.count > 0 && needs.plan.outputs.macos-platforms != '' && needs.plan.outputs.macos-platforms != '[]' && needs.plan.outputs.macos-wave-1 != '' && needs.plan.outputs.macos-wave-1 != '[]' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -422,7 +422,7 @@ jobs:
   specs-macos-2:
     name: ${{ matrix.package }} (macOS)
     needs: [plan, editor-macos, specs-macos-1]
-    if: ${{ !cancelled() && needs.plan.outputs.count > 0 && needs.plan.outputs.macos-platforms != '' && needs.plan.outputs.macos-platforms != '[]' && needs.plan.outputs.macos-wave-2 != '' && needs.plan.outputs.macos-wave-2 != '[]' }}
+    if: ${{ !cancelled() && needs.editor-macos.result == 'success' && needs.plan.outputs.count > 0 && needs.plan.outputs.macos-platforms != '' && needs.plan.outputs.macos-platforms != '[]' && needs.plan.outputs.macos-wave-2 != '' && needs.plan.outputs.macos-wave-2 != '[]' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -436,7 +436,7 @@ jobs:
   specs-macos-3:
     name: ${{ matrix.package }} (macOS)
     needs: [plan, editor-macos, specs-macos-2]
-    if: ${{ !cancelled() && needs.plan.outputs.count > 0 && needs.plan.outputs.macos-platforms != '' && needs.plan.outputs.macos-platforms != '[]' && needs.plan.outputs.macos-wave-3 != '' && needs.plan.outputs.macos-wave-3 != '[]' }}
+    if: ${{ !cancelled() && needs.editor-macos.result == 'success' && needs.plan.outputs.count > 0 && needs.plan.outputs.macos-platforms != '' && needs.plan.outputs.macos-platforms != '[]' && needs.plan.outputs.macos-wave-3 != '' && needs.plan.outputs.macos-wave-3 != '[]' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -450,7 +450,7 @@ jobs:
   specs-macos-4:
     name: ${{ matrix.package }} (macOS)
     needs: [plan, editor-macos, specs-macos-3]
-    if: ${{ !cancelled() && needs.plan.outputs.count > 0 && needs.plan.outputs.macos-platforms != '' && needs.plan.outputs.macos-platforms != '[]' && needs.plan.outputs.macos-wave-4 != '' && needs.plan.outputs.macos-wave-4 != '[]' }}
+    if: ${{ !cancelled() && needs.editor-macos.result == 'success' && needs.plan.outputs.count > 0 && needs.plan.outputs.macos-platforms != '' && needs.plan.outputs.macos-platforms != '[]' && needs.plan.outputs.macos-wave-4 != '' && needs.plan.outputs.macos-wave-4 != '[]' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -464,7 +464,7 @@ jobs:
   specs-windows:
     name: ${{ matrix.package }} (Windows)
     needs: [plan, editor-windows]
-    if: ${{ !cancelled() && needs.plan.outputs.count > 0 && contains(fromJSON(needs.plan.outputs.platforms), 'windows-latest') }}
+    if: ${{ !cancelled() && needs.editor-windows.result == 'success' && needs.plan.outputs.count > 0 && contains(fromJSON(needs.plan.outputs.platforms), 'windows-latest') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
