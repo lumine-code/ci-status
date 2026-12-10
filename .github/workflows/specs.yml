@@ -46,7 +46,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # A stamped sweep and a manual test keep their own run and artifacts.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 env:
@@ -83,11 +84,30 @@ jobs:
       # let a push to the editor land mid-run and split the results.
       - name: Resolve the editor commit
         id: editor
+        shell: bash
         env:
           EDITOR_REF: ${{ inputs.editor-ref || 'master' }}
         run: |
-          sha=$(git ls-remote https://github.com/lumine-code/lumine.git "$EDITOR_REF" | cut -f1)
-          if [ -z "$sha" ]; then echo "No such editor ref: $EDITOR_REF" >&2; exit 1; fi
+          repo=https://github.com/lumine-code/lumine.git
+          if [[ "$EDITOR_REF" =~ ^[0-9a-fA-F]{40}$ ]]; then
+            checkout=$(mktemp -d "$RUNNER_TEMP/lumine-editor-ref.XXXXXX")
+            git -C "$checkout" init --bare --quiet
+            if ! git -C "$checkout" fetch --quiet --depth=1 --filter=tree:0 --no-tags "$repo" "${EDITOR_REF,,}"; then
+              echo "Could not fetch editor commit: $EDITOR_REF" >&2
+              exit 1
+            fi
+            sha=$(git -C "$checkout" rev-parse --verify 'FETCH_HEAD^{commit}')
+            if [[ "$sha" != "${EDITOR_REF,,}" ]]; then
+              echo "The editor ref did not fetch the requested commit: $EDITOR_REF" >&2
+              exit 1
+            fi
+          else
+            sha=$(git ls-remote "$repo" "$EDITOR_REF" | cut -f1)
+            if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "No unique editor ref: $EDITOR_REF" >&2
+              exit 1
+            fi
+          fi
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "Editor: lumine-code/lumine@$sha ($EDITOR_REF)" >> "$GITHUB_STEP_SUMMARY"
       - name: Select the platforms
