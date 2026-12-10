@@ -153,14 +153,20 @@ jobs:
         if: runner.os == 'Linux'
         timeout-minutes: 15
         run: node ci-status-tools/scripts/install-headless-dependencies.js --prepare linux-headless
+      # Use the same APT tooling even when the sweep selects an older editor.
+      - name: Check out the Linux build dependency helper
+        if: runner.os == 'Linux'
+        uses: actions/checkout@v7
+        with:
+          repository: lumine-code/lumine
+          ref: 0d74e7a3dba081ed88f41f71c14e41f20d59d434
+          path: linux-apt-helper
+          sparse-checkout: /script/install-headless-dependencies.js
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
-        run: |
-          # A third-party repository on the runner image answering 403 must not
-          # fail the job: the lists this actually needs still fetched, and the
-          # install below stays strict, so a missing package still stops us.
-          sudo apt-get update || true
-          sudo apt-get install -y libx11-dev libxkbfile-dev libsecret-1-dev
+        run: node linux-apt-helper/script/install-headless-dependencies.js libx11-dev libxkbfile-dev libsecret-1-dev
       # npm records the @lumine-code git forks with ssh URLs, but the runners
       # have no ssh key. Rewrite them to anonymous HTTPS (the forks are public).
       - name: Use HTTPS for GitHub git dependencies
