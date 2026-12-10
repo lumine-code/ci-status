@@ -279,12 +279,42 @@ function rebuildNativeModules(directory, editorDirectory) {
 // provisioning script clones each one into this run's private LUMINE_HOME. The
 // names then travel to the test bootstrap through LUMINE_TEST_PACKAGES, which
 // is what links them into the scratch config directory a spec run builds.
-function specPackagesOf(directory) {
-  const manifest = JSON.parse(fs.readFileSync(path.join(directory, "package.json"), "utf8"));
-  return manifest.specPackages || [];
+function normalizeSpecPackages(names, source) {
+  if (names == null) return [];
+  if (!Array.isArray(names)) throw new Error(`${source} specPackages must be an array.`);
+  for (const name of names) {
+    if (typeof name !== "string" || !/^[a-z0-9][a-z0-9-]*$/.test(name)) {
+      throw new Error(`Invalid spec package name ${JSON.stringify(name)} in ${source}.`);
+    }
+  }
+  return [...new Set(names)];
 }
 
-function installSpecPackages(directory, editorDirectory, home) {
+function plannedSpecPackageShas(entry, shas) {
+  const names = normalizeSpecPackages(entry.specPackages, "the plan");
+  const hasPins = shas && typeof shas === "object" && !Array.isArray(shas);
+  return Object.fromEntries(
+    names.map((name) => {
+      const sha = hasPins && Object.hasOwn(shas, name) ? shas[name] : null;
+      if (typeof sha !== "string" || !/^[a-f0-9]{40}$/.test(sha)) {
+        throw new Error(`The plan contains no full lowercase commit SHA for spec package ${name}.`);
+      }
+      return [name, sha];
+    }),
+  );
+}
+
+function verifySpecPackageNames(directory, expected) {
+  const manifest = JSON.parse(fs.readFileSync(path.join(directory, "package.json"), "utf8"));
+  const actual = normalizeSpecPackages(manifest.specPackages, "the package manifest");
+  if (actual.length !== expected.length || actual.some((name, index) => name !== expected[index])) {
+    throw new Error(
+      `Package manifest specPackages (${actual.join(", ") || "none"}) do not match the plan (${expected.join(", ") || "none"}).`,
+    );
+  }
+}
+
+function installSpecPackages(directory, editorDirectory, home, expected) {
   const script = path.join(editorDirectory, "script", "install-spec-packages.js");
   if (!fs.existsSync(script)) {
     return {
@@ -293,7 +323,21 @@ function installSpecPackages(directory, editorDirectory, home) {
     };
   }
   // The script does its own clone and install retries, so no withRetries here.
-  return run(process.execPath, [script, "--package", directory, "--home", home]);
+  const args = [script, "--package", directory, "--home", home];
+  for (const [name, sha] of Object.entries(expected)) args.push("--sha", `${name}=${sha}`);
+  return run(process.execPath, args);
+}
+
+function observeSpecPackageShas(home, names) {
+  return Object.fromEntries(
+    names.map((name) => {
+      const directory = path.join(home, "packages", name);
+      const sha = fs.existsSync(path.join(directory, ".git"))
+        ? capture("git", ["rev-parse", "--verify", "HEAD"], directory)
+        : null;
+      return [name, sha];
+    }),
+  );
 }
 
 function runSpecs(specDirectory, editorDirectory, options, environment) {
@@ -348,7 +392,7 @@ function runPlan(options, report, save) {
 
   const results = report.results;
   for (const entry of entries) {
-    results.push({
+    const record = {
       name: entry.name,
       source: entry.source,
       ref: entry.ref,
@@ -360,7 +404,19 @@ function runPlan(options, report, save) {
       platform: PLATFORM,
       status: "pending",
       message: null,
-    });
+    };
+    try {
+      const expected = plannedSpecPackageShas(entry, plan.specPackageShas);
+      if (Object.keys(expected).length > 0) {
+        record.expectedSpecPackageShas = expected;
+        record.specPackageShas = null;
+      }
+    } catch (error) {
+      record.status = "error";
+      record.message = error.message;
+      process.stdout.write(`::error title=${entry.name}::${record.message}\n`);
+    }
+    results.push(record);
   }
   save();
   if (!/^[a-f0-9]{40}$/i.test(report.expectedEditorSha || "")) {
@@ -372,13 +428,16 @@ function runPlan(options, report, save) {
     );
   }
   for (const entry of entries) {
+    const record = results.find((result) => result.name === entry.name);
+    if (record.status === "error") continue;
+    const expectedSpecPackageShas = record.expectedSpecPackageShas ?? {};
+    const specPackages = [...new Set(entry.specPackages ?? [])];
     const directory = path.join(workspace, "checkout", entry.name);
     // A private LUMINE_HOME per package: nothing one suite writes to the config
     // directory can reach another package in a local shard.
     const home = path.join(workspace, "home", entry.name);
     let exposedPackagePath = null;
     const startedAt = Date.now();
-    const record = results.find((result) => result.name === entry.name);
     record.status = "running";
     save();
 
@@ -402,6 +461,7 @@ function runPlan(options, report, save) {
         process.stdout.write(`Inputs: package=${record.sha} editor=${report.editorSha}\n`);
         save();
 
+        verifySpecPackageNames(directory, specPackages);
         const specDirectory = path.join(directory, "spec");
         if (!fs.existsSync(specDirectory)) {
           record.status = "skipped";
@@ -430,9 +490,13 @@ function runPlan(options, report, save) {
           return;
         }
 
-        const specPackages = specPackagesOf(directory);
         if (specPackages.length > 0) {
-          const provisioned = installSpecPackages(directory, editorDirectory, home);
+          const provisioned = installSpecPackages(
+            directory,
+            editorDirectory,
+            home,
+            expectedSpecPackageShas,
+          );
           if (provisioned.code !== 0) {
             record.status = "error";
             record.message = `spec packages failed: ${provisioned.message}`;
@@ -453,9 +517,21 @@ function runPlan(options, report, save) {
           ...process.env,
           LUMINE_HOME: home,
           LUMINE_JASMINE_REPORTER: "list",
+          LUMINE_RESOURCE_PATH: editorDirectory,
+          LUMINE_TEST_PACKAGES: specPackages.join(" "),
         };
+        verifySpecPackageNames(directory, specPackages);
         if (specPackages.length > 0) {
-          environment.LUMINE_TEST_PACKAGES = specPackages.join(" ");
+          record.specPackageShas = observeSpecPackageShas(home, specPackages);
+          save();
+          const mismatched = specPackages.find(
+            (name) => record.specPackageShas[name] !== expectedSpecPackageShas[name],
+          );
+          if (mismatched) {
+            record.status = "error";
+            record.message = `Spec package ${mismatched} HEAD ${record.specPackageShas[mismatched]} does not match planned ${expectedSpecPackageShas[mismatched]}.`;
+            return;
+          }
         }
         const specs = runSpecs(specDirectory, editorDirectory, options, environment);
         if (specs.code !== 0) {
@@ -466,9 +542,17 @@ function runPlan(options, report, save) {
         }
         record.shaAfter = capture("git", ["rev-parse", "HEAD"], directory);
         record.editorShaAfter = capture("git", ["rev-parse", "HEAD"], editorDirectory);
+        if (specPackages.length > 0)
+          record.specPackageShasAfter = observeSpecPackageShas(home, specPackages);
+        const changedSpecPackage = specPackages.find(
+          (name) => record.specPackageShasAfter[name] !== expectedSpecPackageShas[name],
+        );
         if (record.shaAfter !== entry.sha || record.editorShaAfter !== report.expectedEditorSha) {
           record.status = "error";
           record.message = "The package or editor HEAD changed during the spec run.";
+        } else if (changedSpecPackage) {
+          record.status = "error";
+          record.message = `Spec package ${changedSpecPackage} HEAD changed during the spec run.`;
         }
       });
     } catch (error) {

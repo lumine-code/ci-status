@@ -8,7 +8,7 @@ const { spawnSync } = require("node:child_process");
 const { test } = require("node:test");
 const vm = require("node:vm");
 
-function fixture(t, { hasSpecs = true, pretest } = {}) {
+function fixture(t, { hasSpecs = true, pretest, specPackages = [] } = {}) {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "lumine-ci-inputs-"));
   assert.equal(path.dirname(temporary), path.resolve(os.tmpdir()));
   t.after(() => {
@@ -68,11 +68,13 @@ function fixture(t, { hasSpecs = true, pretest } = {}) {
       path.join(directory, "package.json"),
       JSON.stringify({
         name: "fixture-package",
-        specPackages: [],
+        specPackages: directory === repository ? specPackages : [],
         ...(directory === repository && pretest !== undefined ? { scripts: { pretest } } : {}),
       }),
     );
   }
+  fs.mkdirSync(path.join(editor, "script"));
+  fs.writeFileSync(path.join(editor, "script", "install-spec-packages.js"), "");
   if (hasSpecs) fs.mkdirSync(path.join(repository, "spec"));
   const content = path.join(repository, hasSpecs ? "spec/example.js" : "fixture.txt");
   fs.writeFileSync(content, "planned bytes");
@@ -119,6 +121,8 @@ function execute(f, options = {}) {
   );
   const workspace = path.join(f.temporary, "workspace");
   const events = [];
+  const peerHeads = new Map();
+  let launchPeers;
   let launched = false;
   let stderr = "";
   const fakeProcess = {
@@ -134,7 +138,11 @@ function execute(f, options = {}) {
       "--package",
       "fixture-package",
     ],
-    env: { RUNNER_OS: options.platform || "Windows" },
+    env: {
+      RUNNER_OS: options.platform || "Windows",
+      LUMINE_RESOURCE_PATH: path.join(f.temporary, "ambient-editor"),
+      LUMINE_TEST_PACKAGES: "ambient-package",
+    },
     platform: process.platform,
     execPath: process.execPath,
     stdout: { write() {} },
@@ -168,6 +176,12 @@ function execute(f, options = {}) {
       if (command === "git") {
         assert.ok(path.resolve(settings.cwd).startsWith(f.temporary + path.sep));
         if (args[0] === "clone") throw new Error("Never resolve a moving branch at execution time");
+        if (args[0] === "rev-parse" && peerHeads.has(settings.cwd)) {
+          const supplied = (launched ? options.peerShasAfter : options.peerShasBefore)?.[
+            path.basename(settings.cwd)
+          ];
+          return { status: 0, stdout: supplied ?? peerHeads.get(settings.cwd) };
+        }
         if (
           args[0] === "rev-parse" &&
           launched &&
@@ -190,10 +204,33 @@ function execute(f, options = {}) {
       if (args[0] === "-c" && args[1] === "npm run pretest") {
         if (!options.pretestFails)
           fs.writeFileSync(path.join(settings.cwd, "spec/pretest-ready.json"), "prepared");
+        if (options.pretestSpecPackages) {
+          const manifestPath = path.join(settings.cwd, "package.json");
+          const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+          manifest.specPackages = options.pretestSpecPackages;
+          fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+        }
         return { status: options.pretestFails ? 1 : 0 };
+      }
+      if (command === process.execPath && path.basename(args[0]) === "install-spec-packages.js") {
+        const [script, packageFlag, checkout, homeFlag, home, ...pins] = args;
+        assert.equal(script, path.join(f.editor, "script", "install-spec-packages.js"));
+        assert.equal(packageFlag, "--package");
+        assert.equal(checkout, path.join(workspace, "checkout", "fixture-package"));
+        assert.equal(homeFlag, "--home");
+        assert.ok(pins.length > 0);
+        for (let index = 0; index < pins.length; index += 2) {
+          assert.equal(pins[index], "--sha");
+          const [name, sha] = pins[index + 1].split("=");
+          const peer = path.join(home, "packages", name);
+          fs.mkdirSync(path.join(peer, ".git"), { recursive: true });
+          peerHeads.set(peer, sha);
+        }
+        return { status: 0 };
       }
       if (command === process.execPath && path.basename(args[0]) === "run-headless-specs.js") {
         const checkout = path.join(workspace, "checkout", "fixture-package");
+        assert.equal(settings.env.LUMINE_RESOURCE_PATH, f.editor);
         if (options.expectPretest)
           assert.equal(
             fs.readFileSync(path.join(checkout, "spec/pretest-ready.json"), "utf8"),
@@ -203,6 +240,7 @@ function execute(f, options = {}) {
           fs.readFileSync(path.join(checkout, "spec", "example.js"), "utf8"),
           "planned bytes",
         );
+        launchPeers = settings.env.LUMINE_TEST_PACKAGES;
         launched = true;
         return { status: options.specsFail ? 1 : 0 };
       }
@@ -231,6 +269,7 @@ function execute(f, options = {}) {
   return {
     report: JSON.parse(fs.readFileSync(output, "utf8")),
     events,
+    launchPeers,
     launched,
     stderr,
     exitCode: fakeProcess.exitCode || 0,
@@ -249,11 +288,107 @@ test("a branch advancing after discovery still executes its planned immutable co
   assert.equal(r.report.results[0].sha, f.plannedSha);
   assert.equal(r.report.results[0].shaAfter, f.plannedSha);
   assert.equal(r.report.results[0].expectedSha, f.plannedSha);
+  assert.equal(r.report.results[0].expectedSpecPackageShas, undefined);
+  assert.equal(r.launchPeers, "");
   assert.equal(
     r.events.find((e) => e.command === "git" && e.args[0] === "fetch").args.at(-1),
     f.plannedSha,
   );
 });
+
+test("the fixture installer receives every exact planned peer and records both observed HEADs", (t) => {
+  const f = fixture(t, { specPackages: ["peer-z", "peer-a", "peer-z"] });
+  const expected = { "peer-a": "a".repeat(40), "peer-z": "b".repeat(40) };
+  f.plan.packages[0].specPackages = ["peer-z", "peer-a"];
+  f.plan.specPackageShas = { ...expected, unused: "c".repeat(40) };
+
+  const r = execute(f);
+  assert.equal(r.exitCode, 0, r.stderr);
+  assert.equal(r.launched, true);
+  assert.equal(r.launchPeers, "peer-z peer-a");
+  const provision = r.events.find(
+    (event) => path.basename(event.args[0]) === "install-spec-packages.js",
+  );
+  assert.deepEqual(
+    [...provision.args.slice(5)],
+    ["--sha", `peer-z=${expected["peer-z"]}`, "--sha", `peer-a=${expected["peer-a"]}`],
+  );
+  const record = r.report.results[0];
+  assert.equal(record.status, "passed");
+  assert.deepEqual(record.expectedSpecPackageShas, expected);
+  assert.deepEqual(record.specPackageShas, expected);
+  assert.deepEqual(record.specPackageShasAfter, expected);
+});
+
+for (const pin of [undefined, "master", "A".repeat(40)]) {
+  test(`an absent or invalid planned peer pin prevents checkout (${JSON.stringify(pin)})`, (t) => {
+    const f = fixture(t, { specPackages: ["peer-a"] });
+    f.plan.packages[0].specPackages = ["peer-a"];
+    f.plan.specPackageShas = { "peer-a": pin };
+    const r = execute(f);
+
+    assert.equal(r.exitCode, 1);
+    assert.equal(r.launched, false);
+    assert.equal(r.report.results[0].status, "error");
+    assert.match(
+      r.report.results[0].message,
+      /no full lowercase commit SHA for spec package peer-a/,
+    );
+    assert.equal(
+      r.events.some((event) => event.args[0] === "fetch"),
+      false,
+    );
+  });
+}
+
+test("a legacy plan cannot provision a peer discovered only at execution time", (t) => {
+  const f = fixture(t, { specPackages: ["peer-a"] });
+  const r = execute(f);
+
+  assert.equal(r.exitCode, 1);
+  assert.equal(r.launched, false);
+  assert.match(
+    r.report.results[0].message,
+    /manifest specPackages \(peer-a\) do not match the plan/,
+  );
+  assert.equal(
+    r.events.some((event) => event.args[0] === "-c"),
+    false,
+  );
+});
+
+test("a pretest cannot add an unplanned peer before the Electron launch", (t) => {
+  const f = fixture(t, { pretest: "node prepare-fixture.js" });
+  const r = execute(f, { pretestSpecPackages: ["peer-a"] });
+
+  assert.equal(r.exitCode, 1);
+  assert.equal(r.launched, false);
+  assert.match(
+    r.report.results[0].message,
+    /manifest specPackages \(peer-a\) do not match the plan/,
+  );
+});
+
+for (const phase of ["Before", "After"]) {
+  test(`an unexpected peer HEAD ${phase.toLowerCase()} launch fails the attestation`, (t) => {
+    const f = fixture(t, { specPackages: ["peer-a"] });
+    f.plan.packages[0].specPackages = ["peer-a"];
+    f.plan.specPackageShas = { "peer-a": "a".repeat(40) };
+    const observed = { "peer-a": "f".repeat(40) };
+    const r = execute(f, { [`peerShas${phase}`]: observed });
+
+    assert.equal(r.exitCode, 1);
+    assert.equal(r.launched, phase === "After");
+    const record = r.report.results[0];
+    assert.equal(record.status, "error");
+    assert.deepEqual(record.expectedSpecPackageShas, f.plan.specPackageShas);
+    assert.deepEqual(
+      phase === "Before" ? record.specPackageShas : record.specPackageShasAfter,
+      observed,
+    );
+    assert.match(record.message, /Spec package peer-a HEAD.*(?:does not match|changed)/);
+  });
+}
 
 test("a declared pretest prepares fixtures exactly once after install and before the spec launch", (t) => {
   const f = fixture(t, { pretest: "node prepare-fixture.js" });

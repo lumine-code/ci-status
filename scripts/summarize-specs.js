@@ -6,6 +6,7 @@
 
 const fs = require("fs");
 const path = require("path");
+const { isDeepStrictEqual } = require("node:util");
 
 const ICONS = { passed: "✅", failed: "❌", error: "💥", skipped: "⏭️" };
 const RANK = { error: 0, failed: 1, skipped: 2, passed: 3 };
@@ -129,6 +130,21 @@ function main() {
       ) {
         result.status = "error";
         result.message = `${result.message ? result.message + "; " : ""}The reported package/editor commits do not match the plan.`;
+      }
+      const peers = entry?.specPackages ?? [];
+      if (peers.length && ["passed", "failed"].includes(result.status)) {
+        const pins = Object.fromEntries(peers.map((name) => [name, plan.specPackageShas?.[name]]));
+        if (
+          Object.values(pins).some((sha) => !/^[a-f0-9]{40}$/.test(sha ?? "")) ||
+          ![
+            result.expectedSpecPackageShas,
+            result.specPackageShas,
+            result.specPackageShasAfter,
+          ].every((observed) => isDeepStrictEqual(observed, pins))
+        ) {
+          result.status = "error";
+          result.message = `${result.message ? result.message + "; " : ""}The reported spec package commits do not match the plan.`;
+        }
       }
     }
   }

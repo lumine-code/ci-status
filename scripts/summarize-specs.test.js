@@ -70,6 +70,43 @@ test("matching exact package and editor inputs remain green", (t) => {
   assert.match(r.text, /1 passed/);
 });
 
+function addPeer(shard, plan) {
+  const pins = { "spec-peer": "c".repeat(40) };
+  plan.specPackageShas = pins;
+  plan.packages[0].specPackages = ["spec-peer"];
+  Object.assign(shard.results[0], {
+    expectedSpecPackageShas: { ...pins },
+    specPackageShas: { ...pins },
+    specPackageShasAfter: { ...pins },
+  });
+}
+
+test("matches peer commits before and after the suite", (t) => {
+  const result = summarize(t, addPeer);
+  assert.equal(result.code, 0, result.text);
+});
+
+for (const key of ["expectedSpecPackageShas", "specPackageShas", "specPackageShasAfter"]) {
+  test(`a mismatched ${key} cannot be summarized as success`, (t) => {
+    const result = summarize(t, (shard, plan) => {
+      addPeer(shard, plan);
+      shard.results[0][key]["spec-peer"] = "d".repeat(40);
+    });
+    assert.equal(result.code, 1);
+    assert.match(result.text, /reported spec package commits do not match the plan/);
+  });
+}
+
+test("a skipped package with declared peers does not claim peer observations", (t) => {
+  const result = summarize(t, (shard, plan) => {
+    plan.specPackageShas = { "spec-peer": "c".repeat(40) };
+    plan.packages[0].specPackages = ["spec-peer"];
+    shard.results[0].status = "skipped";
+  });
+  assert.equal(result.code, 0, result.text);
+  assert.match(result.text, /1 skipped/);
+});
+
 test("an exact skipped result remains skipped without claiming post-test observations", (t) => {
   const r = summarize(t, (s) => {
     s.results[0].status = "skipped";

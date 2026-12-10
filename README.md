@@ -19,7 +19,7 @@ Each package is swept at `master`, so this answers _does the fleet work as it st
 
 The branch is a discovery selector: jobs fetch its recorded commit rather than resolving the branch again. `npm run spec -- --editor /path/to/lumine` records the local editor's HEAD in the plan; a manually produced plan needs `--editor-sha <full-sha>`. Result files retain the planned and observed package and editor commits, and a mismatch fails before the suite runs. Each CI job uploads its `spec-result-<platform>-<package>` artifact even when setup or specs fail.
 
-These receipts attest the primary package and editor commits. A package's `specPackages` peers are ordinary checkouts at `master`; their actual checkout commits are not recorded, so the runner does not attest a frozen dependency closure.
+The fleet plan resolves declared `specPackages` peers from `master` before any platform job starts, including peers outside a filtered sweep. The plan records each package's peer names and their full commit SHAs. Every platform installs those exact revisions, and the runner records them with the package and editor commits. A missing peer ref prevents the affected packages from running while the other packages can still be tested. Retain `plan.json` to replay the same source inputs with `scripts/run-specs.js`.
 
 Push and daily sweeps use `ubuntu-latest`, `macos-latest` and `windows-latest`. Full macOS sweeps use the standard arm64 runner, which supports the graphics contexts required by the 3D packages. `macos-26-intel` remains an explicit manual option for CPU-only diagnostic subsets. Select at most one macOS runner in the `platforms` input so logical macOS checks and result artifacts stay unique.
 

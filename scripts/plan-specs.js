@@ -24,6 +24,8 @@ const { lsRemote } = require("./resolve-ref");
 const CONCURRENCY = 8;
 const API = "https://api.github.com";
 const RAW = "https://raw.githubusercontent.com";
+const SHA = /^[a-f0-9]{40}$/i;
+const SPEC_PACKAGE_NAME = /^[a-z0-9][a-z0-9-]*$/;
 
 function parseArguments(argv) {
   const options = {
@@ -129,6 +131,25 @@ async function readManifest(org, name, ref) {
   }
 }
 
+function specPackagesOf(manifest) {
+  const names = manifest.specPackages ?? [];
+  if (!Array.isArray(names)) throw new Error("specPackages must be an array.");
+  for (const name of names) {
+    if (typeof name !== "string" || !SPEC_PACKAGE_NAME.test(name))
+      throw new Error(`Invalid spec package name: ${JSON.stringify(name)}.`);
+  }
+  return [...new Set(names)];
+}
+
+async function resolveSource(org, name, ref) {
+  const sha = await lsRemote(`https://github.com/${org}/${name}.git`, ref);
+  if (!sha) throw new Error(`The repository has no \`${ref}\` branch.`);
+  if (typeof sha !== "string" || !SHA.test(sha))
+    throw new Error(`The \`${ref}\` branch did not resolve to a full commit SHA.`);
+  const commit = sha.toLowerCase();
+  return { sha: commit, manifest: await readManifest(org, name, commit) };
+}
+
 async function mapWithConcurrency(items, limit, worker) {
   const results = new Array(items.length);
   let cursor = 0;
@@ -156,11 +177,16 @@ function writeSummary(summaryPath, lines) {
 
 async function main() {
   const options = parseArguments(process.argv.slice(2));
-  if (options.editorSha !== null && !/^[a-f0-9]{40}$/i.test(options.editorSha)) {
+  if (options.editorSha !== null && !SHA.test(options.editorSha)) {
     throw new Error("--editor-sha must be a full commit SHA.");
   }
   const org = options.org;
   const ref = options.ref;
+  const masterSources = new Map();
+  const resolveMaster = (name) => {
+    if (!masterSources.has(name)) masterSources.set(name, resolveSource(org, name, "master"));
+    return masterSources.get(name);
+  };
 
   const candidates = (await listRepositories(org)).filter(
     (name) => options.only.length === 0 || matchesAny(options.only, name),
@@ -178,13 +204,14 @@ async function main() {
     try {
       const selectedManifest = await readManifest(org, name, ref);
       if (!selectedManifest?.engines?.lumine) return null;
-      const sha = await lsRemote(cloneUrl, ref);
-      if (!sha) throw new Error(`The repository has no \`${ref}\` branch.`);
-      const manifest = await readManifest(org, name, sha);
+      const { sha, manifest } = await (ref === "master"
+        ? resolveMaster(name)
+        : resolveSource(org, name, ref));
       // Not a package: no manifest at all, or one that claims no editor.
       if (!manifest || !manifest.engines || !manifest.engines.lumine) return null;
+      const specPackages = specPackagesOf(manifest);
       process.stdout.write(`${name} → ${ref} ${sha.slice(0, 12)}\n`);
-      return { ...entry, ref, refType: "branch", sha };
+      return { ...entry, ref, refType: "branch", sha, specPackages };
     } catch (error) {
       process.stderr.write(`${name}: ${error.message}\n`);
       return { ...entry, error: error.message };
@@ -192,9 +219,39 @@ async function main() {
   });
 
   const resolutions = inspected.filter(Boolean);
-  const packages = resolutions.filter((entry) => !entry.error);
+  const resolved = resolutions.filter((entry) => !entry.error);
   const unresolved = resolutions.filter((entry) => entry.error);
+  const peers = [...new Set(resolved.flatMap((entry) => entry.specPackages))];
+  // Peers keep the installer's master selection, even for an alternate package branch.
+  const peerSources = new Map(
+    await mapWithConcurrency(peers, CONCURRENCY, async (name) => {
+      try {
+        const { sha, manifest } = await resolveMaster(name);
+        if (manifest?.name !== name || typeof manifest.engines?.lumine !== "string")
+          throw new Error(`The manifest at ${sha} does not declare ${name} and engines.lumine.`);
+        return [name, { sha }];
+      } catch (error) {
+        return [name, { error: `${name}: ${error.message}` }];
+      }
+    }),
+  );
+  const packages = [];
+  for (const entry of resolved) {
+    const failures = entry.specPackages.map((name) => peerSources.get(name).error).filter(Boolean);
+    if (failures.length) {
+      const error = `Cannot resolve spec packages. ${failures.join(" ")}`;
+      process.stderr.write(`${entry.name}: ${error}\n`);
+      unresolved.push({ ...entry, error });
+    } else {
+      packages.push(entry);
+    }
+  }
   packages.sort((left, right) => left.name.localeCompare(right.name));
+  const specPackageShas = Object.fromEntries(
+    [...new Set(packages.flatMap((entry) => entry.specPackages))]
+      .sort()
+      .map((name) => [name, peerSources.get(name).sha]),
+  );
 
   // Round-robin rather than contiguous slices: adjacent names are
   // alphabetical, so a family of heavy suites would otherwise land in one
@@ -211,6 +268,7 @@ async function main() {
     shards,
     packages,
     unresolved,
+    specPackageShas,
   };
   fs.writeFileSync(options.out, `${JSON.stringify(plan, null, 2)}\n`);
 

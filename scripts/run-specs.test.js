@@ -32,6 +32,9 @@ for (const { neighbors, removeAlias } of scenarios) {
       plan,
       JSON.stringify({
         editorSha: sha,
+        ...(neighbors.length > 0
+          ? { specPackageShas: Object.fromEntries(neighbors.map((name) => [name, sha])) }
+          : {}),
         packages: [
           {
             name: "checkout-name",
@@ -41,6 +44,7 @@ for (const { neighbors, removeAlias } of scenarios) {
             cloneUrl: "https://example.invalid/package.git",
             sha,
             shard: 0,
+            ...(neighbors.length > 0 ? { specPackages: neighbors } : {}),
           },
         ],
       }),
@@ -106,7 +110,7 @@ for (const { neighbors, removeAlias } of scenarios) {
           args[0] === path.join(editor, "script", "install-spec-packages.js")
         ) {
           const home = args[args.indexOf("--home") + 1];
-          fs.mkdirSync(path.join(home, "packages", "neighbor-package"), {
+          fs.mkdirSync(path.join(home, "packages", "neighbor-package", ".git"), {
             recursive: true,
           });
           fs.writeFileSync(path.join(home, "packages", "neighbor-package", "keep.txt"), "neighbor");
