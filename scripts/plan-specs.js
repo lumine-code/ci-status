@@ -17,6 +17,12 @@ const fs = require("fs");
 const path = require("path");
 const { fetchWithRetries } = require("./fetch-with-retries");
 const { lsRemote } = require("./resolve-ref");
+const {
+  readReviewedPlan,
+  parseDispatchInputs,
+  verifyEditorSha,
+  verifyReviewedInputs,
+} = require("./reviewed-inputs");
 
 // Listing the organization costs a couple of API calls; everything after that
 // is raw file fetches and ls-remote, neither of which touches the API quota.
@@ -34,6 +40,7 @@ function parseArguments(argv) {
     out: "plan.json",
     resultsOut: "results/unresolved.json",
     editorSha: null,
+    expectPlan: null,
     shards: 12,
     only: [],
     summary: process.env.GITHUB_STEP_SUMMARY || null,
@@ -51,6 +58,7 @@ function parseArguments(argv) {
     else if (argument === "--out") options.out = next();
     else if (argument === "--results-out") options.resultsOut = next();
     else if (argument === "--editor-sha") options.editorSha = next();
+    else if (argument === "--expect-plan") options.expectPlan = next();
     else if (argument === "--shards") options.shards = Number(next());
     else if (argument === "--only") options.only.push(...splitPatterns(next()));
     else throw new Error(`Unknown argument: ${argument}`);
@@ -175,11 +183,31 @@ function writeSummary(summaryPath, lines) {
   fs.appendFileSync(summaryPath, `${lines.join("\n")}\n`);
 }
 
+function expectedInputs(options) {
+  const dispatchInput = process.env.LUMINE_SPEC_EXPECTED_INPUTS;
+  if (dispatchInput) {
+    if (options.expectPlan !== null)
+      throw new Error("Provide either --expect-plan or LUMINE_SPEC_EXPECTED_INPUTS.");
+    return parseDispatchInputs(dispatchInput);
+  }
+  if (options.expectPlan === null) return null;
+
+  if (fs.existsSync(options.out)) {
+    const archived = fs.statSync(options.expectPlan, { bigint: true });
+    const output = fs.statSync(options.out, { bigint: true });
+    if (archived.ino === output.ino && archived.dev === output.dev)
+      throw new Error("Use a separate --out path to preserve the reviewed plan.");
+  }
+  return readReviewedPlan(options.expectPlan);
+}
+
 async function main() {
   const options = parseArguments(process.argv.slice(2));
   if (options.editorSha !== null && !SHA.test(options.editorSha)) {
     throw new Error("--editor-sha must be a full commit SHA.");
   }
+  const expected = expectedInputs(options);
+  if (expected) verifyEditorSha(options.editorSha, expected.editorSha);
   const org = options.org;
   const ref = options.ref;
   const masterSources = new Map();
@@ -270,6 +298,7 @@ async function main() {
     unresolved,
     specPackageShas,
   };
+  if (expected) verifyReviewedInputs(plan, expected);
   fs.writeFileSync(options.out, `${JSON.stringify(plan, null, 2)}\n`);
 
   // Keep unresolved repositories in the local result stream as well as the

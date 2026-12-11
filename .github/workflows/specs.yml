@@ -34,6 +34,10 @@ on:
         description: The branch of each package to sweep.
         required: false
         default: master
+      expected-inputs:
+        description: Reviewed source inputs JSON from scripts/reviewed-inputs.js (up to 16 KiB).
+        required: false
+        default: ""
   # Deliberately not scheduled here. `Stamp and sweep` owns the daily run: it
   # commits `last.log` first, and that push is what starts this sweep, so the
   # result lands on a commit of its own. Scheduling here as well would sweep
@@ -123,6 +127,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           ONLY: ${{ inputs.packages }}
           PACKAGE_REF: ${{ inputs.package-ref || 'master' }}
+          LUMINE_SPEC_EXPECTED_INPUTS: ${{ inputs.expected-inputs || '' }}
         run: |
           args=(--out plan.json --shards 1 --ref "$PACKAGE_REF" --editor-sha "${{ steps.editor.outputs.sha }}")
           if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); fi
