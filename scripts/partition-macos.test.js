@@ -40,7 +40,7 @@ test("invalid or duplicate plan names fail instead of losing or duplicating cove
     assert.throws(() => partitionMacosPackages(value));
 });
 
-function execute(t, plan) {
+function execute(t, plan, scope = "full") {
   const directory = fs.mkdtempSync(
     path.join(os.tmpdir(), "lumine-ci-mac-waves-"),
   );
@@ -48,7 +48,7 @@ function execute(t, plan) {
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const input = path.join(directory, "plan.json"),
     output = path.join(directory, "outputs.txt"),
-    env = { ...process.env, GITHUB_OUTPUT: output };
+    env = { ...process.env, GITHUB_OUTPUT: output, MACOS_SCOPE: scope };
   for (const key of Object.keys(env))
     if (key.toUpperCase() === "CI") delete env[key];
   fs.writeFileSync(input, JSON.stringify(plan));
@@ -57,8 +57,22 @@ function execute(t, plan) {
     [path.join(__dirname, "partition-macos.js"), "--plan", input],
     { env, encoding: "utf8", windowsHide: true },
   );
-  return { actual, output };
+  return { actual, output, input };
 }
+
+test("daily selection preserves the complete plan and defaults new packages to daily", (t) => {
+  const names = ["terminal", "language-python", "bookmarks", "future-package"];
+  const plan = { packages: names.map((name) => ({ name })), editorSha: "a".repeat(40) };
+  const { actual, input } = execute(t, plan, "daily");
+  assert.equal(actual.status, 0, actual.stderr);
+  const macosPackages = ["terminal", "future-package"];
+  assert.deepEqual(JSON.parse(actual.stdout).waves.flat(), macosPackages);
+  assert.deepEqual(JSON.parse(fs.readFileSync(input, "utf8")), { ...plan, macosPackages });
+  assert.deepEqual(partitionMacosPackages(names, "full").flat(), names);
+  assert.throws(() => partitionMacosPackages(names, "typo"));
+  assert.throws(() => partitionMacosPackages(["bookmarks", "bookmarks"], "daily"));
+  assert.deepEqual(partitionMacosPackages(["language-python"], "daily").flat(), []);
+});
 
 test("the actual plan CLI emits all four output arrays without truncating package inputs", (t) => {
   const names = Array.from({ length: 245 }, (_, index) => `package-${index}`),

@@ -70,6 +70,19 @@ test("matching exact package and editor inputs remain green", (t) => {
   assert.match(r.text, /1 passed/);
 });
 
+test("only intentionally deferred macOS results may be absent from a daily plan", (t) => {
+  for (const scheduled of [false, true]) {
+    const result = summarize(t, (shard, plan) => {
+      plan.macosPackages = scheduled ? ["fixture", "terminal"] : ["terminal"];
+      plan.packages.push({ ...plan.packages[0], name: "terminal" });
+      for (const platform of ["Windows", "macOS"])
+        shard.results.push({ ...shard.results[0], name: "terminal", platform });
+    });
+    assert.equal(result.code, scheduled ? 1 : 0, result.text);
+    if (!scheduled) assert.match(result.text, /weekly/);
+  }
+});
+
 function addPeer(shard, plan) {
   const pins = { "spec-peer": "c".repeat(40) };
   plan.specPackageShas = pins;

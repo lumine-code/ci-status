@@ -20,9 +20,9 @@ name: Stamp and sweep
 
 on:
   schedule:
-    # Daily. Each firing stamps a fresh commit and sweeps it, so the badge is
-    # never more than a day behind the fleet.
-    - cron: "0 3 * * *"
+    # Keep Sunday identifiable even when the hosted scheduler starts late.
+    - cron: "0 3 * * 1-6"
+    - cron: "0 3 * * 0"
   workflow_dispatch:
 
 # The stamp pushes with `STAMP_TOKEN`, which carries its own write scope, so
@@ -61,6 +61,8 @@ jobs:
           node-version: 24
       - name: Stamp and commit
         id: stamp
+        env:
+          FULL_MACOS: ${{ github.event_name == 'workflow_dispatch' || github.event.schedule == '0 3 * * 0' }}
         run: node scripts/stamp.js
       - name: Name the swept commit
         if: steps.stamp.outputs.sha != ''

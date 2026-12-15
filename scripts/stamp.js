@@ -83,7 +83,8 @@ function main() {
     return;
   }
 
-  git(["commit", "-m", `Stamp ${FILE} for the sweep of ${stamp}`], root);
+  const suffix = process.env.FULL_MACOS === "true" ? " [full macOS]" : "";
+  git(["commit", "-m", `Stamp ${FILE} for the sweep of ${stamp}${suffix}`], root);
   if (options.push) git(["push", "origin", "HEAD:master"], root);
 
   const sha = git(["rev-parse", "HEAD"], root);

@@ -1,7 +1,7 @@
 name: Package specs
 
-# Run the Jasmine suite of every lumine-code package at `master`, on every
-# platform the editor ships for.
+# Linux and Windows cover every package daily. The Sunday stamp includes
+# portable packages on macOS too. Manual selections always run in full.
 #
 # This repository owns no packages. It reports their test outcomes and any
 # infrastructure failures that prevented the sweep from verifying them.
@@ -51,7 +51,7 @@ permissions:
 
 concurrency:
   # A stamped sweep and a manual test keep their own run and artifacts.
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}-${{ contains(github.event.head_commit.message, '[full macOS]') }}
   cancel-in-progress: true
 
 env:
@@ -134,6 +134,8 @@ jobs:
           node scripts/plan-specs.js "${args[@]}"
       - name: Partition macOS packages
         id: macos_waves
+        env:
+          MACOS_SCOPE: ${{ (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[full macOS]')) && 'full' || 'daily' }}
         run: node scripts/partition-macos.js --plan plan.json
       - uses: actions/upload-artifact@v7
         with:
@@ -253,7 +255,7 @@ jobs:
   editor-macos:
     name: Build the editor (${{ matrix.os }})
     needs: plan
-    if: ${{ !cancelled() && needs.plan.outputs.count > 0 && needs.plan.outputs.macos-platforms != '' && needs.plan.outputs.macos-platforms != '[]' }}
+    if: ${{ !cancelled() && needs.plan.outputs.count > 0 && needs.plan.outputs.macos-wave-1 != '' && needs.plan.outputs.macos-wave-1 != '[]' && needs.plan.outputs.macos-platforms != '' && needs.plan.outputs.macos-platforms != '[]' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:

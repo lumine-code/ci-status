@@ -170,10 +170,12 @@ function main() {
   // A package the plan listed but no shard reported on means a local run died or
   // was cancelled. Silence there would read as success, so name it.
   const missing = [];
+  const macos = plan?.macosPackages && new Set(plan.macosPackages);
   if (plan) {
     for (const entry of plan.packages || []) {
       const reported = packages.get(entry.name);
       for (const platform of platforms.length ? platforms : ["unknown"]) {
+        if (platform === "macOS" && macos && !macos.has(entry.name)) continue;
         if (!reported || !reported.byPlatform[platform]) {
           missing.push({ name: entry.name, platform });
         }
@@ -200,6 +202,7 @@ function main() {
         entry.ref ? `\`${entry.ref}\`` : "—",
         ...platforms.map((platform) => {
           const result = entry.byPlatform[platform];
+          if (!result && platform === "macOS" && macos && !macos.has(name)) return "weekly";
           if (!result) return "·";
           return `${ICONS[result.status] || result.status} ${duration(result.durationMs)}`;
         }),

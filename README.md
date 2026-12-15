@@ -8,8 +8,8 @@ This repository owns no packages; its result artifacts distinguish package regre
 
 - **Discovery from the organization**: sweeps every lumine-code repository whose manifest declares an `engines.lumine` range, so nothing needs editing when a package is added or retired.
 - **Every package, not just the catalogued ones**: covers packages the editor bundles as well as packages the install catalog lists, and both at `master`.
-- **Three platforms**: Linux, macOS and Windows, against one editor build per platform.
-- **One check per package and platform**: every suite runs as its own Linux, macOS and Windows job with a private `LUMINE_HOME`.
+- **Three platforms**: full daily coverage on Linux and Windows, daily platform-sensitive checks and a full Sunday sweep on macOS.
+- **One check per package and platform**: each selected suite has its own job and a private `LUMINE_HOME`.
 - **Nothing hides**: a package reports its own pending, passing or failing check instead of disappearing behind a fleet summary.
 - **Immutable inputs**: discovery fixes each package and editor commit before jobs start; every platform uploads its actual input commits and result, including setup and test failures.
 
@@ -25,7 +25,9 @@ For a targeted run, save the reviewed `spec-plan` artifact's `plan.json`. To ver
 
 To make the same check in a manual **Package specs** run, generate the input with `node scripts/reviewed-inputs.js <archived-plan.json>`. Supply its JSON output as `expected-inputs`, select exactly the reviewed packages, and set `editor-ref` to the reviewed editor SHA. The optional JSON input is limited to 16 KiB of UTF-8 and is intended for targeted runs. The workflow tests its own discovery against the supplied data before launching platform builds, so a change after the local check still stops the run.
 
-Push and daily sweeps use `ubuntu-latest`, `macos-latest` and `windows-latest`. Full macOS sweeps use the standard arm64 runner, which supports the graphics contexts required by the 3D packages. `macos-26-intel` remains an explicit manual option for CPU-only diagnostic subsets. Select at most one macOS runner in the `platforms` input so logical macOS checks and result artifacts stay unique.
+On ordinary pushes and Monday through Saturday stamps, macOS runs every package except `language-*` grammars and the portable packages in [weekly-macos.json](scripts/weekly-macos.json). New non-grammar packages default to daily coverage. The daily plan records the selected names in `macosPackages`. Sunday and manual stamps carry `[full macOS]` and have a separate queue. Manual **Package specs** runs always honor the complete requested selection.
+
+The default runners are `ubuntu-latest`, `macos-latest` and `windows-latest`. The standard macOS arm64 runner supports the graphics contexts required by the 3D packages. `macos-26-intel` remains an explicit manual option for CPU-only diagnostic subsets. Select at most one macOS runner in the `platforms` input so logical macOS checks and result artifacts stay unique.
 
 macOS package checks run in four balanced waves, with at most five concurrent jobs per wave. Each later wave becomes eligible after the preceding wave finishes, and still runs after a test failure unless the workflow is cancelled. Every package retains its individual check, timeout and result artifact. This reduces hosted runner acquisition pressure without guaranteeing provider capacity or a particular queue-time limit.
 
@@ -37,7 +39,7 @@ After installing a package's dependencies, the runner executes its declared none
 
 If setup stops before the runner, an always-run fallback records an error with the expected commits and any commit metadata it can still observe. Unknown observations stay null, test execution remains unattested, and any earlier runner report is preserved.
 
-It is also the only place a bundled package is tested at `master`. The editor's own CI runs each bundled package's suite at the commit the editor pins, so a package whose `master` has moved past its pin goes untested there until someone repins it.
+This sweep tests the current package heads together. The editor's own CI runs each bundled package's suite at the commit the editor pins, so a package whose `master` has moved past its pin goes untested there until someone repins it.
 
 ## Contributing
 
