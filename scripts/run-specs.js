@@ -13,6 +13,7 @@ const os = require("os");
 const path = require("path");
 const crypto = require("crypto");
 const { spawnSync } = require("child_process");
+const { MISSING_COMPLETION_STATUS } = require("./run-headless-specs");
 
 function parseArguments(argv) {
   const options = {
@@ -340,7 +341,15 @@ function observeSpecPackageShas(home, names) {
   );
 }
 
-function runSpecs(specDirectory, editorDirectory, options, environment) {
+function runSpecs(specDirectory, editorDirectory, options, environment, testRunner) {
+  const stockRunner = "runners/jasmine-test-runner";
+  const runnerPath = path.join(editorDirectory, "spec", `${stockRunner}.js`);
+  // An exact historical editor ref can predate completion reporting. A custom
+  // runner can also return its result as an exit code without a Jasmine marker.
+  const requireCompletion =
+    (!testRunner || testRunner === stockRunner) &&
+    fs.existsSync(runnerPath) &&
+    fs.readFileSync(runnerPath, "utf8").includes("LUMINE_TEST_EXIT_STATUS=");
   const prefix = [];
   if (process.platform === "linux") prefix.push("xvfb-run", "--auto-servernum");
   const command = `${prefix.join(" ")} npm start -- --test ${quote(specDirectory)}`.trim();
@@ -352,6 +361,7 @@ function runSpecs(specDirectory, editorDirectory, options, environment) {
       String(options.timeout),
       "--cwd",
       editorDirectory,
+      ...(requireCompletion ? ["--require-completion"] : []),
       "--",
       bash(),
       "-c",
@@ -361,6 +371,9 @@ function runSpecs(specDirectory, editorDirectory, options, environment) {
     environment,
   );
   const { code } = result;
+  if (requireCompletion && code === MISSING_COMPLETION_STATUS) {
+    return { code, message: "The editor exited without reporting a completed spec run." };
+  }
   if (result.message) return result;
   if (code === 124) {
     return { code, message: `timed out after ${options.timeout}s` };
@@ -507,7 +520,9 @@ function runPlan(options, report, save) {
         // The renderer loads the target from its spec path, but the main-process
         // lumine:// asset handler resolves installed package directories. Expose
         // this exact checkout there too, even when no spec neighbors are needed.
-        const { name } = JSON.parse(fs.readFileSync(path.join(directory, "package.json"), "utf8"));
+        const { name, lumineTestRunner } = JSON.parse(
+          fs.readFileSync(path.join(directory, "package.json"), "utf8"),
+        );
         const packagePath = path.join(home, "packages", name);
         fs.mkdirSync(path.dirname(packagePath), { recursive: true });
         fs.symlinkSync(directory, packagePath, process.platform === "win32" ? "junction" : "dir");
@@ -533,7 +548,7 @@ function runPlan(options, report, save) {
             return;
           }
         }
-        const specs = runSpecs(specDirectory, editorDirectory, options, environment);
+        const specs = runSpecs(specDirectory, editorDirectory, options, environment, lumineTestRunner);
         if (specs.code !== 0) {
           record.status = "failed";
           record.message = specs.message;

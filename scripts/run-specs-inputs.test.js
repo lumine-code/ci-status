@@ -8,7 +8,10 @@ const { spawnSync } = require("node:child_process");
 const { test } = require("node:test");
 const vm = require("node:vm");
 
-function fixture(t, { hasSpecs = true, pretest, specPackages = [] } = {}) {
+function fixture(
+  t,
+  { hasSpecs = true, pretest, specPackages = [], completionReporter, testRunner } = {},
+) {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "lumine-ci-inputs-"));
   assert.equal(path.dirname(temporary), path.resolve(os.tmpdir()));
   t.after(() => {
@@ -70,11 +73,20 @@ function fixture(t, { hasSpecs = true, pretest, specPackages = [] } = {}) {
         name: "fixture-package",
         specPackages: directory === repository ? specPackages : [],
         ...(directory === repository && pretest !== undefined ? { scripts: { pretest } } : {}),
+        ...(directory === repository && testRunner ? { lumineTestRunner: testRunner } : {}),
       }),
     );
   }
   fs.mkdirSync(path.join(editor, "script"));
   fs.writeFileSync(path.join(editor, "script", "install-spec-packages.js"), "");
+  if (completionReporter) {
+    const runners = path.join(editor, "spec", "runners");
+    fs.mkdirSync(runners, { recursive: true });
+    fs.writeFileSync(
+      path.join(runners, "jasmine-test-runner.js"),
+      'process.stderr.write("LUMINE_TEST_EXIT_STATUS=0\\n");',
+    );
+  }
   if (hasSpecs) fs.mkdirSync(path.join(repository, "spec"));
   const content = path.join(repository, hasSpecs ? "spec/example.js" : "fixture.txt");
   fs.writeFileSync(content, "planned bytes");
@@ -242,7 +254,7 @@ function execute(f, options = {}) {
         );
         launchPeers = settings.env.LUMINE_TEST_PACKAGES;
         launched = true;
-        return { status: options.specsFail ? 1 : 0 };
+        return { status: options.specsStatus ?? (options.specsFail ? 1 : 0) };
       }
       throw new Error(`Unexpected process: ${command} ${JSON.stringify(args)}`);
     },
@@ -275,6 +287,29 @@ function execute(f, options = {}) {
     exitCode: fakeProcess.exitCode || 0,
     output,
   };
+}
+
+test("the stock runner requires completion and retains an explicit error when it is missing", (t) => {
+  const { MISSING_COMPLETION_STATUS } = require("./run-headless-specs");
+  const f = fixture(t, { completionReporter: true });
+  const r = execute(f, { specsStatus: MISSING_COMPLETION_STATUS });
+  const launcher = r.events.find(({ args }) => path.basename(args[0]) === "run-headless-specs.js");
+  assert.ok(launcher.args.includes("--require-completion"));
+  assert.equal(r.exitCode, 1);
+  assert.equal(r.report.status, "failed");
+  assert.match(r.report.results[0].message, /without reporting a completed spec run/);
+});
+
+for (const [description, options] of [
+  ["a historical stock runner", {}],
+  ["a package-specific runner", { completionReporter: true, testRunner: "./custom-runner.js" }],
+]) {
+  test(`${description} can still use the process exit status`, (t) => {
+    const r = execute(fixture(t, options));
+    const launcher = r.events.find(({ args }) => path.basename(args[0]) === "run-headless-specs.js");
+    assert.ok(!launcher.args.includes("--require-completion"));
+    assert.equal(r.report.status, "passed");
+  });
 }
 
 test("a branch advancing after discovery still executes its planned immutable commit", (t) => {
