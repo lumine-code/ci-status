@@ -163,8 +163,8 @@ test("each package matrix waits for its own editor build and uses its artifact",
   }
   const macosMatrix = "os: ${{ fromJSON(needs.plan.outputs.macos-platforms) }}";
   assert(job("editor-macos").includes(macosMatrix));
-  for (let index = 1; index <= 4; index++) {
-    const macos = job(`specs-macos-${index}`);
+  {
+    const macos = job("specs-macos");
     assert(macos.includes("needs.editor-macos.result == 'success'"));
     assert.doesNotMatch(macos, /needs\.specs-macos-\d+\.result/);
     assert(macos.includes("needs.plan.outputs.macos-platforms != ''"));
@@ -189,10 +189,7 @@ test("the editor builds and package jobs preserve platform and plan eligibility"
           plan: {
             outputs: {
               count,
-              "macos-wave-1": '["fixture"]',
-              "macos-wave-2": '["fixture"]',
-              "macos-wave-3": '["fixture"]',
-              "macos-wave-4": '["fixture"]',
+              "macos-batches": "[{}]",
               platforms: selected ? JSON.stringify(selected) : "",
               "macos-platforms": selected
                 ? JSON.stringify(
@@ -214,9 +211,7 @@ test("the editor builds and package jobs preserve platform and plan eligibility"
     ["macos", ["macos-latest", "macos-26-intel"]],
     ["windows", ["windows-latest"]],
   ]) {
-    const jobs = [`editor-${platform}`];
-    if (platform === "macos") jobs.push("specs-macos-1", "specs-macos-2", "specs-macos-3", "specs-macos-4");
-    else jobs.push(`specs-${platform}`);
+    const jobs = ["editor-" + platform, "specs-" + platform];
     const otherRunners = DEFAULT_PLATFORMS.filter(
       (runner) => !runners.includes(runner),
     );

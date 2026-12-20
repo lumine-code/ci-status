@@ -7,20 +7,18 @@ const path = require("node:path");
 const vm = require("node:vm");
 const { spawnSync } = require("node:child_process");
 const { test } = require("node:test");
-const { partitionMacosPackages, WAVE_COUNT } = require("./partition-macos");
+const { partitionMacosPackages, BATCH_SIZE } = require("./partition-macos");
 
-for (const count of [0, 1, 3, 245, 401])
-  test(`partitions ${count} packages exactly once, in order, across balanced waves`, () => {
-    const names = Array.from(
-        { length: count },
-        (_, index) => `package-${index}`,
-      ),
+for (const count of [0, 1, 3, 8, 9, 98, 245, 401])
+  test(`partitions ${count} packages exactly once, across balanced batches`, () => {
+    const names = Array.from({ length: count }, (_, index) => `package-${index}`),
       original = names.slice(),
-      waves = partitionMacosPackages(names),
-      sizes = waves.map((wave) => wave.length);
-    assert.equal(waves.length, WAVE_COUNT);
-    assert.deepEqual(waves.flat(), original);
-    assert.equal(new Set(waves.flat()).size, count);
+      batches = partitionMacosPackages(names),
+      sizes = batches.map((batch) => batch.length);
+    assert.equal(batches.length, Math.ceil(count / 8));
+    assert(sizes.every((size) => size > 0 && size <= BATCH_SIZE));
+    assert.deepEqual(batches.flat().sort(), original.slice().sort());
+    assert.equal(new Set(batches.flat()).size, count);
     assert(Math.max(...sizes) - Math.min(...sizes) <= 1);
     assert.deepEqual(names, original);
   });
@@ -33,7 +31,7 @@ test("invalid or duplicate plan names fail instead of losing or duplicating cove
     [""],
     ["package", "package"],
     ["package", null],
-    ["package\nwave2=unsafe"],
+    ["package\nbatches=unsafe"],
     ["../package"],
     ["package with spaces"],
   ])
@@ -41,16 +39,13 @@ test("invalid or duplicate plan names fail instead of losing or duplicating cove
 });
 
 function execute(t, plan, scope = "full") {
-  const directory = fs.mkdtempSync(
-    path.join(os.tmpdir(), "lumine-ci-mac-waves-"),
-  );
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "lumine-ci-mac-batches-"));
   assert.equal(path.dirname(directory), path.resolve(os.tmpdir()));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const input = path.join(directory, "plan.json"),
     output = path.join(directory, "outputs.txt"),
     env = { ...process.env, GITHUB_OUTPUT: output, MACOS_SCOPE: scope };
-  for (const key of Object.keys(env))
-    if (key.toUpperCase() === "CI") delete env[key];
+  for (const key of Object.keys(env)) if (key.toUpperCase() === "CI") delete env[key];
   fs.writeFileSync(input, JSON.stringify(plan));
   const actual = spawnSync(
     process.execPath,
@@ -66,7 +61,7 @@ test("daily selection preserves the complete plan and defaults new packages to d
   const { actual, input } = execute(t, plan, "daily");
   assert.equal(actual.status, 0, actual.stderr);
   const macosPackages = ["terminal", "future-package"];
-  assert.deepEqual(JSON.parse(actual.stdout).waves.flat(), macosPackages);
+  assert.deepEqual(JSON.parse(actual.stdout).batches.flat(), macosPackages);
   assert.deepEqual(JSON.parse(fs.readFileSync(input, "utf8")), { ...plan, macosPackages });
   assert.deepEqual(partitionMacosPackages(names, "full").flat(), names);
   assert.throws(() => partitionMacosPackages(names, "typo"));
@@ -74,31 +69,23 @@ test("daily selection preserves the complete plan and defaults new packages to d
   assert.deepEqual(partitionMacosPackages(["language-python"], "daily").flat(), []);
 });
 
-test("the actual plan CLI emits all four output arrays without truncating package inputs", (t) => {
-  const names = Array.from({ length: 245 }, (_, index) => `package-${index}`),
-    { actual, output } = execute(t, {
-      packages: names.map((name) => ({ name })),
-    });
+test("the plan CLI emits a single complete matrix with stable job and artifact names", (t) => {
+  const names = Array.from({ length: 245 }, (_, index) => "package-" + index);
+  const { actual, output } = execute(t, { packages: names.map((name) => ({ name })) });
   assert.equal(actual.status, 0, actual.stderr);
-  const values = fs
-    .readFileSync(output, "utf8")
-    .trim()
-    .split("\n")
-    .map((line, index) => {
-      const [key, ...value] = line.split("=");
-      assert.equal(key, `wave${index + 1}`);
-      return JSON.parse(value.join("="));
-    });
-  assert.equal(values.length, 4);
-  assert.deepEqual(values.flat(), names);
-  assert.deepEqual(
-    values.map((wave) => wave.length),
-    [62, 61, 61, 61],
-  );
-  assert.deepEqual(JSON.parse(actual.stdout), { packages: 245, waves: values });
+  const line = fs.readFileSync(output, "utf8").trim();
+  assert.match(line, /^batches=/);
+  const values = JSON.parse(line.slice("batches=".length));
+  assert.equal(values.length, 31);
+  const batches = values.map(({ id, names }, index) => {
+    assert.equal(id, "batch-" + (index + 1));
+    return names.split(" ");
+  });
+  assert.deepEqual(batches.flat().sort(), names.sort());
+  assert.deepEqual(JSON.parse(actual.stdout), { packages: 245, batches });
 });
 
-test("an invalid actual plan fails before any wave outputs are published", (t) => {
+test("an invalid actual plan fails before any batch outputs are published", (t) => {
   for (const plan of [
     {},
     { packages: null },
@@ -114,95 +101,50 @@ test("an invalid actual plan fails before any wave outputs are published", (t) =
 const workflow = fs
   .readFileSync(path.join(__dirname, "../.github/workflows/specs.yml"), "utf8")
   .replace(/\r\n/g, "\n");
-function waveBlock(index) {
-  const sections = workflow.split(`  specs-macos-${index}:\n`);
-  assert.equal(sections.length, 2, `actual workflow wave ${index}`);
-  return sections[1].split(/^  [a-zA-Z0-9-]+:/m)[0];
-}
-function enabled(block, index, options = {}) {
-  const line = block.match(/^    if: \$\{\{ ([^\n]+) \}\}$/m);
-  assert(line, "evaluate the actual workflow condition");
-  const expression = line[1]
-      .replace(/needs\.plan\.outputs\.([a-zA-Z0-9-]+)/g, (_, key) => `needs.plan.outputs[${JSON.stringify(key)}]`)
-      .replace("needs.editor-macos", 'needs["editor-macos"]'),
-    needs = {
+const block = workflow.split("  specs-macos:\n")[1].split(/^  [a-zA-Z0-9-]+:/m)[0];
+function enabled(options = {}) {
+  const condition = block.match(/^    if: \$\{\{ ([^\n]+) \}\}$/m)[1];
+  const expression = condition.replace(/\.([a-z]+(?:-[a-z0-9]+)+)/g, '["$1"]');
+  return vm.runInNewContext(expression, {
+    needs: {
       plan: {
         outputs: {
           count: options.count ?? "245",
-          "macos-platforms": options.macos ?? '["macos-26-intel"]',
-          [`macos-wave-${index}`]: options.wave ?? '["package"]',
+          "macos-platforms": options.macos ?? "[]",
+          "macos-batches": options.batches ?? "[{}]",
         },
       },
       "editor-macos": { result: options.editor ?? "success" },
-      [`specs-macos-${index - 1}`]: { result: options.previous ?? "success" },
-    };
-  return vm.runInNewContext(expression, {
-    needs,
+    },
     cancelled: () => options.cancelled ?? false,
   });
 }
 
-test("four actual Mac matrices preserve the shared package steps and eligibility dependencies", () => {
-  assert(
-    workflow.includes("run: node scripts/partition-macos.js --plan plan.json"),
-  );
-  for (let index = 1; index <= 4; index++) {
-    const block = waveBlock(index),
-      expectedNeeds =
-        index === 1
-          ? "[plan, editor-macos]"
-          : `[plan, editor-macos, specs-macos-${index - 1}]`;
-    assert(block.includes("needs: " + expectedNeeds));
-    assert(block.includes("name: ${{ matrix.package }} (macOS)"));
-    assert(block.includes("timeout-minutes: 60"));
-    assert(block.includes("fail-fast: false"));
-    assert(block.includes("max-parallel: 5"));
-    assert(
-      block.includes(
-        `package: \${{ fromJSON(needs.plan.outputs.macos-wave-${index}) }}`,
-      ),
-    );
-    assert(
-      block.includes("os: ${{ fromJSON(needs.plan.outputs.macos-platforms) }}"),
-    );
-    assert(block.includes("steps: *package-spec-steps"));
-    assert(
-      workflow.includes(
-        `macos-wave-${index}: \${{ steps.macos_waves.outputs.wave${index} }}`,
-      ),
-    );
-  }
+test("independent runner batches retain shared steps, bounded concurrency and every failure", () => {
+  assert(workflow.includes("run: node scripts/partition-macos.js --plan plan.json"));
+  assert(workflow.includes("macos-batches: ${{ steps.macos_batches.outputs.batches }}"));
+  assert(block.includes("needs: [plan, editor-macos]"));
+  assert(block.includes("name: macOS ${{ matrix.batch.id }} (${{ matrix.batch.names }})"));
+  assert(block.includes("timeout-minutes: 180"));
+  assert(block.includes("fail-fast: false"));
+  assert(block.includes("max-parallel: 5"));
+  assert(block.includes("batch: ${{ fromJSON(needs.plan.outputs.macos-batches) }}"));
+  assert(block.includes("steps: *package-spec-steps"));
+  assert(workflow.includes("run: node scripts/run-macos-batch.js"));
+  assert(workflow.includes("SPEC_BATCH: ${{ matrix.batch.names }}"));
 });
 
-test("a genuine preceding wave failure does not skip later non-cancelled coverage", () => {
-  for (let index = 2; index <= 4; index++) {
-    const block = waveBlock(index);
-    assert(block.includes("!cancelled()"));
-    assert.equal(enabled(block, index, { previous: "failure" }), true);
-    assert.equal(enabled(block, index, { previous: "skipped" }), true);
-    assert.equal(
-      enabled(block, index, { previous: "failure", cancelled: true }),
-      false,
-    );
-  }
-});
-
-test("the macOS editor build must succeed before any package matrix expands", () => {
-  for (let index = 1; index <= 4; index++) {
-    for (const editor of ["failure", "cancelled", "skipped"]) {
-      assert.equal(enabled(waveBlock(index), index, { editor }), false);
+test("empty, cancelled and unbuilt selections stop before matrix expansion", () => {
+  for (const macos of ["macos-latest", "macos-26-intel"]) {
+    const opts = { macos: JSON.stringify([macos]) };
+    assert.equal(enabled(opts), true);
+    for (const editor of ["failure", "cancelled", "skipped"])
+      assert.equal(enabled({ ...opts, editor }), false);
+    for (const empty of ["", "[]"]) {
+      assert.equal(enabled({ macos: empty }), false);
+      assert.equal(enabled({ ...opts, batches: empty }), false);
     }
-  }
-});
-
-test("empty waves and manual non-macOS subsets stop before expanding their matrices", () => {
-  for (let index = 1; index <= 4; index++) {
-    const block = waveBlock(index);
-    assert.equal(enabled(block, index, { wave: "[]" }), false);
-    assert.equal(enabled(block, index, { wave: "" }), false);
-    assert.equal(enabled(block, index, { macos: "[]" }), false);
-    assert.equal(enabled(block, index, { macos: "" }), false);
-    assert.equal(enabled(block, index, { count: "" }), false);
-    assert.equal(enabled(block, index, { macos: '["macos-latest"]' }), true);
+    assert.equal(enabled({ ...opts, count: "" }), false);
+    assert.equal(enabled({ ...opts, cancelled: true }), false);
   }
 });

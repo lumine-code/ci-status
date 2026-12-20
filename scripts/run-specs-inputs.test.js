@@ -648,7 +648,7 @@ test("the shared workflow uploads each platform/package result even after a fail
   const finalStart = workflow.indexOf(
     "      - name: Upload the retained result after extended backoff\n",
   );
-  const end = workflow.indexOf("\n  specs-macos-1:", retryStart);
+  const end = workflow.indexOf("\n  specs-macos:", retryStart);
   assert.ok(
     firstStart >= 0 &&
       firstStart < waitStart &&
@@ -695,7 +695,7 @@ test("the shared workflow uploads each platform/package result even after a fail
     );
     assert.match(
       upload,
-      /^          name: spec-result-\$\{\{ runner\.os \}\}-\$\{\{ matrix\.package \}\}$/m,
+      /^          name: spec-result-\$\{\{ runner\.os \}\}-\$\{\{ matrix\.package \|\| matrix\.batch\.id \}\}$/m,
     );
     assert.match(
       upload,
@@ -725,6 +725,6 @@ test("the shared workflow uploads each platform/package result even after a fail
   );
   assert.equal(
     (workflow.match(/steps: \*package-spec-steps/g) || []).length,
-    5,
+    2,
   );
 });

@@ -70,10 +70,7 @@ jobs:
       package-inputs: ${{ steps.plan.outputs.package-inputs }}
       platforms: ${{ steps.platforms.outputs.list }}
       macos-platforms: ${{ steps.platforms.outputs.macos }}
-      macos-wave-1: ${{ steps.macos_waves.outputs.wave1 }}
-      macos-wave-2: ${{ steps.macos_waves.outputs.wave2 }}
-      macos-wave-3: ${{ steps.macos_waves.outputs.wave3 }}
-      macos-wave-4: ${{ steps.macos_waves.outputs.wave4 }}
+      macos-batches: ${{ steps.macos_batches.outputs.batches }}
       unresolved: ${{ steps.plan.outputs.unresolved }}
       editor-sha: ${{ steps.editor.outputs.sha }}
     steps:
@@ -133,7 +130,7 @@ jobs:
           if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); fi
           node scripts/plan-specs.js "${args[@]}"
       - name: Partition macOS packages
-        id: macos_waves
+        id: macos_batches
         env:
           MACOS_SCOPE: ${{ (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[full macOS]')) && 'full' || 'daily' }}
         run: node scripts/partition-macos.js --plan plan.json
@@ -255,7 +252,7 @@ jobs:
   editor-macos:
     name: Build the editor (${{ matrix.os }})
     needs: plan
-    if: ${{ !cancelled() && needs.plan.outputs.count > 0 && needs.plan.outputs.macos-wave-1 != '' && needs.plan.outputs.macos-wave-1 != '[]' && needs.plan.outputs.macos-platforms != '' && needs.plan.outputs.macos-platforms != '[]' }}
+    if: ${{ !cancelled() && needs.plan.outputs.count > 0 && needs.plan.outputs.macos-batches != '' && needs.plan.outputs.macos-batches != '[]' && needs.plan.outputs.macos-platforms != '' && needs.plan.outputs.macos-platforms != '[]' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
@@ -275,13 +272,9 @@ jobs:
     steps: *editor-build-steps
 
   specs-linux:
-    # A matrix may expand to at most 256 jobs, while the fleet across three
-    # platforms is larger than that. Keep one matrix per platform: every leg is
-    # one native check whose name and result identify the package directly.
+    # Keep one matrix per platform to stay below the job expansion limit.
     name: ${{ matrix.package }} (Linux)
     needs: [plan, editor-linux]
-    # A failed build can still produce package setup failure receipts. Let its
-    # platform's jobs run unless the workflow was cancelled.
     if: ${{ !cancelled() && needs.editor-linux.result == 'success' && needs.plan.outputs.count > 0 && contains(fromJSON(needs.plan.outputs.platforms), 'ubuntu-latest') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -322,17 +315,27 @@ jobs:
         run: node scripts/install-headless-dependencies.js --install-prepared linux-headless
       - name: Run ${{ matrix.package }} specs
         id: package_specs
+        if: runner.os != 'macOS'
         shell: bash
         env:
           LUMINE_TEST_GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/run-specs.js --plan plan.json --package "${{ matrix.package }}" --editor lumine
+      - name: Run macOS package specs
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          LUMINE_TEST_GITHUB_TOKEN: ${{ github.token }}
+          SPEC_BATCH: ${{ matrix.batch.names }}
+        run: node scripts/run-macos-batch.js
       - name: Retain an error receipt when setup or the runner did not finish
         if: always()
         shell: bash
         env:
+          SPEC_BATCH: ${{ matrix.batch.names }}
+          SPEC_INPUTS: ${{ matrix.batch.names && needs.plan.outputs.package-inputs || '' }}
           SPEC_PACKAGE: ${{ matrix.package }}
-          SPEC_EXPECTED_SHA: ${{ fromJSON(needs.plan.outputs.package-inputs)[matrix.package].sha }}
-          SPEC_EXPECTED_SOURCE: ${{ fromJSON(needs.plan.outputs.package-inputs)[matrix.package].source }}
+          SPEC_EXPECTED_SHA: ${{ matrix.package && fromJSON(needs.plan.outputs.package-inputs)[matrix.package].sha }}
+          SPEC_EXPECTED_SOURCE: ${{ matrix.package && fromJSON(needs.plan.outputs.package-inputs)[matrix.package].source }}
           SPEC_EXPECTED_EDITOR_SHA: ${{ needs.plan.outputs.editor-sha }}
           SPEC_RUNNER_OUTCOME: ${{ steps.package_specs.outcome }}
         run: |
@@ -340,13 +343,9 @@ jobs:
           const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
           const { spawnSync } = require('node:child_process');
           const crypto = require('node:crypto');
-          function retainResult() {
-            const name = process.env.SPEC_PACKAGE;
+          function retainResult(name, expectedSha, source, outcome) {
             const platform = process.env.RUNNER_OS || process.platform;
-            const expectedSha = process.env.SPEC_EXPECTED_SHA || null;
             const expectedEditorSha = process.env.SPEC_EXPECTED_EDITOR_SHA || null;
-            const source = process.env.SPEC_EXPECTED_SOURCE || null;
-            const outcome = process.env.SPEC_RUNNER_OUTCOME || 'not-started';
             const output = path.join('results', `package-${platform.toLowerCase()}-${name}.json`);
             let existing = null;
             try { existing = JSON.parse(fs.readFileSync(output, 'utf8')); } catch {}
@@ -365,6 +364,7 @@ jobs:
               record.shaAfter == null && record.editorShaAfter == null;
             if (identity && ['passed', 'failed', 'error'].includes(existing.status) &&
                 (existing.status !== 'passed' || (outcome === 'success' && (passedInputs || skippedInputs)))) {
+              summarize(name, record.status);
               if (existing.status !== 'passed') process.exitCode = 1;
               return;
             }
@@ -389,10 +389,25 @@ jobs:
             };
             fs.mkdirSync(path.dirname(fallback), { recursive: true });
             fs.writeFileSync(fallback, JSON.stringify(receipt, null, 2) + '\n', { flag: 'wx' });
+            summarize(name, 'error');
             process.stderr.write(message + '\n');
             process.exitCode = 1;
           }
-          retainResult();
+          function summarize(name, status) {
+            if (process.env.SPEC_BATCH && process.env.GITHUB_STEP_SUMMARY)
+              fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, '- ' + name + ' - ' + status + '\n');
+          }
+          if (process.env.SPEC_BATCH) {
+            const inputs = JSON.parse(process.env.SPEC_INPUTS);
+            for (const name of process.env.SPEC_BATCH.split(' ')) {
+              const input = inputs[name];
+              let outcome = 'not-started';
+              try { outcome = fs.readFileSync(path.join('results', name + '.outcome'), 'utf8'); } catch {}
+              retainResult(name, input?.sha, input?.source, outcome);
+            }
+          } else {
+            retainResult(process.env.SPEC_PACKAGE, process.env.SPEC_EXPECTED_SHA, process.env.SPEC_EXPECTED_SOURCE, process.env.SPEC_RUNNER_OUTCOME);
+          }
           NODE
       - name: Upload the actual package and editor result
         id: upload_result
@@ -400,7 +415,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
-          name: spec-result-${{ runner.os }}-${{ matrix.package }}
+          name: spec-result-${{ runner.os }}-${{ matrix.package || matrix.batch.id }}
           path: results/package-*.json
           if-no-files-found: error
           retention-days: 7
@@ -417,7 +432,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
-          name: spec-result-${{ runner.os }}-${{ matrix.package }}
+          name: spec-result-${{ runner.os }}-${{ matrix.package || matrix.batch.id }}
           path: results/package-*.json
           if-no-files-found: error
           retention-days: 7
@@ -430,67 +445,25 @@ jobs:
         if: always() && steps.retry_upload_result.outcome == 'failure'
         uses: actions/upload-artifact@v7
         with:
-          name: spec-result-${{ runner.os }}-${{ matrix.package }}
+          name: spec-result-${{ runner.os }}-${{ matrix.package || matrix.batch.id }}
           path: results/package-*.json
           if-no-files-found: error
           retention-days: 7
           overwrite: true
 
-  # Later waves are not eligible for hosted runners until the preceding wave
-  # finishes. Each package still owns its normal check and result artifact.
-  specs-macos-1:
-    name: ${{ matrix.package }} (macOS)
+  # All batches are peers. Retrying an unassigned runner cannot restart
+  # another batch through a chain of job dependencies.
+  specs-macos:
+    name: macOS ${{ matrix.batch.id }} (${{ matrix.batch.names }})
     needs: [plan, editor-macos]
-    if: ${{ !cancelled() && needs.editor-macos.result == 'success' && needs.plan.outputs.count > 0 && needs.plan.outputs.macos-platforms != '' && needs.plan.outputs.macos-platforms != '[]' && needs.plan.outputs.macos-wave-1 != '' && needs.plan.outputs.macos-wave-1 != '[]' }}
+    if: ${{ !cancelled() && needs.editor-macos.result == 'success' && needs.plan.outputs.count > 0 && needs.plan.outputs.macos-platforms != '' && needs.plan.outputs.macos-platforms != '[]' && needs.plan.outputs.macos-batches != '' && needs.plan.outputs.macos-batches != '[]' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       max-parallel: 5
       matrix:
-        package: ${{ fromJSON(needs.plan.outputs.macos-wave-1) }}
-        os: ${{ fromJSON(needs.plan.outputs.macos-platforms) }}
-    steps: *package-spec-steps
-
-  specs-macos-2:
-    name: ${{ matrix.package }} (macOS)
-    needs: [plan, editor-macos, specs-macos-1]
-    if: ${{ !cancelled() && needs.editor-macos.result == 'success' && needs.plan.outputs.count > 0 && needs.plan.outputs.macos-platforms != '' && needs.plan.outputs.macos-platforms != '[]' && needs.plan.outputs.macos-wave-2 != '' && needs.plan.outputs.macos-wave-2 != '[]' }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      max-parallel: 5
-      matrix:
-        package: ${{ fromJSON(needs.plan.outputs.macos-wave-2) }}
-        os: ${{ fromJSON(needs.plan.outputs.macos-platforms) }}
-    steps: *package-spec-steps
-
-  specs-macos-3:
-    name: ${{ matrix.package }} (macOS)
-    needs: [plan, editor-macos, specs-macos-2]
-    if: ${{ !cancelled() && needs.editor-macos.result == 'success' && needs.plan.outputs.count > 0 && needs.plan.outputs.macos-platforms != '' && needs.plan.outputs.macos-platforms != '[]' && needs.plan.outputs.macos-wave-3 != '' && needs.plan.outputs.macos-wave-3 != '[]' }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      max-parallel: 5
-      matrix:
-        package: ${{ fromJSON(needs.plan.outputs.macos-wave-3) }}
-        os: ${{ fromJSON(needs.plan.outputs.macos-platforms) }}
-    steps: *package-spec-steps
-
-  specs-macos-4:
-    name: ${{ matrix.package }} (macOS)
-    needs: [plan, editor-macos, specs-macos-3]
-    if: ${{ !cancelled() && needs.editor-macos.result == 'success' && needs.plan.outputs.count > 0 && needs.plan.outputs.macos-platforms != '' && needs.plan.outputs.macos-platforms != '[]' && needs.plan.outputs.macos-wave-4 != '' && needs.plan.outputs.macos-wave-4 != '[]' }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      max-parallel: 5
-      matrix:
-        package: ${{ fromJSON(needs.plan.outputs.macos-wave-4) }}
+        batch: ${{ fromJSON(needs.plan.outputs.macos-batches) }}
         os: ${{ fromJSON(needs.plan.outputs.macos-platforms) }}
     steps: *package-spec-steps
 

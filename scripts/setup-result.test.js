@@ -59,6 +59,10 @@ function execute(t, options = {}) {
     fs.mkdirSync(path.join(root, "lumine/.git"), { recursive: true });
     fs.mkdirSync(path.join(root, "lumine-specs/checkout/fixture/.git"), { recursive: true });
   }
+  if (options.batch) {
+    fs.mkdirSync(path.dirname(output), { recursive: true });
+    fs.writeFileSync(path.join(root, "results/fixture.outcome"), "success");
+  }
   const calls = [];
   const localPath = (file) => (path.isAbsolute(file) ? file : path.join(root, file));
   const fixtureFs = {
@@ -81,6 +85,10 @@ function execute(t, options = {}) {
   const fake = {
     env: {
       RUNNER_OS: "Windows",
+      ...(options.batch ? {
+        SPEC_BATCH: "fixture second",
+        SPEC_INPUTS: JSON.stringify({ fixture: { sha, source }, second: { sha, source: "fixture/second" } }),
+      } : {}),
       RUNNER_TEMP: root,
       SPEC_PACKAGE: name,
       SPEC_EXPECTED_SHA: sha,
@@ -124,6 +132,8 @@ function execute(t, options = {}) {
     initial,
     raw: fs.readFileSync(output, "utf8"),
     files,
+    second: options.batch &&
+      JSON.parse(fs.readFileSync(path.join(root, "results/package-windows-second.json"), "utf8")),
     receipt: JSON.parse(fs.readFileSync(fallback, "utf8")),
     sha,
     editorSha,
@@ -188,11 +198,22 @@ test("the always fallback receives immutable expected inputs independently of un
   assert.match(workflow, /Retain an error receipt[^\n]+\r?\n\s+if: always\(\)/);
   assert.match(
     workflow,
-    /SPEC_EXPECTED_SHA: \$\{\{ fromJSON\(needs\.plan\.outputs\.package-inputs\)\[matrix\.package\]\.sha \}\}/,
+    /SPEC_EXPECTED_SHA: \$\{\{ matrix\.package && fromJSON\(needs\.plan\.outputs\.package-inputs\)\[matrix\.package\]\.sha \}\}/,
   );
   assert.match(
     workflow,
-    /SPEC_EXPECTED_SOURCE: \$\{\{ fromJSON\(needs\.plan\.outputs\.package-inputs\)\[matrix\.package\]\.source \}\}/,
+    /SPEC_EXPECTED_SOURCE: \$\{\{ matrix\.package && fromJSON\(needs\.plan\.outputs\.package-inputs\)\[matrix\.package\]\.source \}\}/,
   );
   assert.match(workflow, /id: package_specs/);
+});
+
+test("an interrupted batch keeps completed siblings and fails each missing package", (t) => {
+  const r = execute(t, { batch: true, existing: "passed", outcome: "failure" });
+  assert.equal(r.code, 1);
+  assert.equal(r.raw, r.initial);
+  assert.equal(r.second.results[0].name, "second");
+  assert.equal(r.second.results[0].source, "fixture/second");
+  assert.equal(r.second.results[0].expectedSha, r.sha);
+  assert.equal(r.second.testExecution, "not-attested");
+  assert.equal(r.files.length, 3);
 });

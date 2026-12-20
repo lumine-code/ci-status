@@ -2,7 +2,7 @@
 
 const fs = require("node:fs");
 
-const WAVE_COUNT = 4;
+const BATCH_SIZE = 8;
 const weekly = new Set(require("./weekly-macos.json"));
 
 function partitionMacosPackages(names, scope = "full") {
@@ -18,43 +18,42 @@ function partitionMacosPackages(names, scope = "full") {
     throw new Error("Package names must be an array of valid names.");
   if (new Set(names).size !== names.length)
     throw new Error("Duplicate package names cannot be partitioned.");
-  const selected = scope === "daily"
-    ? names.filter((name) => !name.startsWith("language-") && !weekly.has(name))
-    : names;
-  const size = Math.floor(selected.length / WAVE_COUNT),
-    extra = selected.length % WAVE_COUNT;
-  let offset = 0;
-  return Array.from({ length: WAVE_COUNT }, (_, index) => {
-    const count = size + (index < extra ? 1 : 0),
-      wave = selected.slice(offset, offset + count);
-    offset += count;
-    return wave;
-  });
+  const selected =
+    scope === "daily"
+      ? names.filter((name) => !name.startsWith("language-") && !weekly.has(name))
+      : names;
+  // Spread adjacent package families across runners and keep batches balanced.
+  const count = Math.ceil(selected.length / BATCH_SIZE);
+  const batches = Array.from({ length: count }, () => []);
+  selected.forEach((name, index) => batches[index % count].push(name));
+  return batches;
 }
 
 function main() {
   if (process.argv.length !== 4 || process.argv[2] !== "--plan")
     throw new Error("Usage: node partition-macos.js --plan <plan.json>");
   const plan = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
-  if (!Array.isArray(plan.packages))
-    throw new Error("The plan must contain a package array.");
+  if (!Array.isArray(plan.packages)) throw new Error("The plan must contain a package array.");
   const scope = process.env.MACOS_SCOPE;
-  const waves = partitionMacosPackages(plan.packages.map((item) => item?.name), scope);
+  const batches = partitionMacosPackages(
+    plan.packages.map((item) => item?.name),
+    scope,
+  );
   if (scope === "daily") {
-    plan.macosPackages = waves.flat();
+    const selected = new Set(batches.flat());
+    plan.macosPackages = plan.packages.map(({ name }) => name).filter((name) => selected.has(name));
     fs.writeFileSync(process.argv[3], JSON.stringify(plan, null, 2) + "\n");
   }
+  const matrix = batches.map((names, index) => ({
+    id: "batch-" + (index + 1),
+    names: names.join(" "),
+  }));
   if (process.env.GITHUB_OUTPUT)
-    fs.appendFileSync(
-      process.env.GITHUB_OUTPUT,
-      waves
-        .map((wave, index) => `wave${index + 1}=${JSON.stringify(wave)}\n`)
-        .join(""),
-    );
-  console.log(JSON.stringify({ packages: plan.packages.length, waves }));
+    fs.appendFileSync(process.env.GITHUB_OUTPUT, "batches=" + JSON.stringify(matrix) + "\n");
+  console.log(JSON.stringify({ packages: plan.packages.length, batches }));
 }
 
-module.exports = { WAVE_COUNT, partitionMacosPackages };
+module.exports = { BATCH_SIZE, partitionMacosPackages };
 if (require.main === module)
   try {
     main();
