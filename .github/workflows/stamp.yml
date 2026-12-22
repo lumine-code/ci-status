@@ -53,6 +53,9 @@ jobs:
           fi
       - uses: actions/checkout@v7
         with:
+          # A previous stamp can advance master while this run waits its turn.
+          # Start from the branch tip when the serialized job actually runs.
+          ref: refs/heads/master
           # `persist-credentials` is on by default, so this is what `stamp.js`
           # pushes with.
           token: ${{ secrets.STAMP_TOKEN }}
