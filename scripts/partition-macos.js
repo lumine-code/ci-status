@@ -3,7 +3,7 @@
 const fs = require("node:fs");
 
 const BATCH_SIZE = 8;
-const weekly = new Set(require("./weekly-macos.json"));
+const weekly = require("./weekly-macos.json");
 
 // A name keeps its slot when unrelated packages are added or removed.
 function weekday(name) {
@@ -29,7 +29,10 @@ function partitionMacosPackages(names, scope = "full", day) {
     throw new Error("Duplicate package names cannot be partitioned.");
   const selected =
     scope === "daily"
-      ? names.filter((name) => (!name.startsWith("language-") && !weekly.has(name)) || weekday(name) === day)
+      ? names.filter(
+          (name) =>
+            (!name.startsWith("language-") && !Object.hasOwn(weekly, name)) || weekday(name) === day,
+        )
       : names;
   // Spread adjacent package families across runners and keep batches balanced.
   const count = Math.ceil(selected.length / BATCH_SIZE);

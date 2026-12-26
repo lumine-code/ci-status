@@ -70,17 +70,29 @@ test("daily selection preserves the complete plan and defaults new packages to d
     assert.throws(() => partitionMacosPackages(names, "daily", day), /weekday/);
 });
 
-test("each portable package runs exactly once a week regardless of input order", () => {
-  const portable = [...require("./weekly-macos.json"), "language-python", "language-javascript"];
+test("the rotation records the required package CI coverage for each weekly entry", () => {
+  const weekly = require("./weekly-macos.json");
+  assert.equal(weekly["line-ending"], "full");
+  assert.equal(weekly["diff-view"], "portable");
+  assert.equal(weekly["ide-sass"], "linux");
+  for (const [name, coverage] of Object.entries(weekly)) {
+    assert.match(name, /^[a-z][a-z0-9-]*$/);
+    assert(!name.startsWith("language-"));
+    assert(["linux", "portable", "full"].includes(coverage), name);
+  }
+});
+
+test("each weekly entry runs exactly once per week regardless of input order", () => {
+  const rotated = [...Object.keys(require("./weekly-macos.json")), "language-python", "language-javascript"];
   const seen = [];
   for (let day = 0; day < 7; day++) {
-    const names = partitionMacosPackages(["terminal", ...portable], "daily", day).flat();
+    const names = partitionMacosPackages(["terminal", ...rotated], "daily", day).flat();
     assert(names.includes("terminal"));
     const selected = names.filter((name) => name !== "terminal").sort();
-    assert.deepEqual(selected, partitionMacosPackages(portable.toReversed(), "daily", day).flat().sort());
+    assert.deepEqual(selected, partitionMacosPackages(rotated.toReversed(), "daily", day).flat().sort());
     seen.push(...selected);
   }
-  assert.deepEqual(seen.sort(), portable.sort());
+  assert.deepEqual(seen.sort(), rotated.sort());
 });
 
 test("the plan CLI emits a single complete matrix with stable job and artifact names", (t) => {
