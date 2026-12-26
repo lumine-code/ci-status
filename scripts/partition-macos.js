@@ -5,8 +5,17 @@ const fs = require("node:fs");
 const BATCH_SIZE = 8;
 const weekly = new Set(require("./weekly-macos.json"));
 
-function partitionMacosPackages(names, scope = "full") {
+// A name keeps its slot when unrelated packages are added or removed.
+function weekday(name) {
+  let value = 0;
+  for (const char of name) value = (value * 31 + char.charCodeAt(0)) % 7;
+  return value;
+}
+
+function partitionMacosPackages(names, scope = "full", day) {
   if (!["daily", "full"].includes(scope)) throw new Error("Unknown macOS scope.");
+  if (scope === "daily" && (!Number.isInteger(day) || day < 0 || day > 6))
+    throw new Error("Expected a UTC weekday for a daily macOS sweep.");
   if (
     !Array.isArray(names) ||
     names.some(
@@ -20,7 +29,7 @@ function partitionMacosPackages(names, scope = "full") {
     throw new Error("Duplicate package names cannot be partitioned.");
   const selected =
     scope === "daily"
-      ? names.filter((name) => !name.startsWith("language-") && !weekly.has(name))
+      ? names.filter((name) => (!name.startsWith("language-") && !weekly.has(name)) || weekday(name) === day)
       : names;
   // Spread adjacent package families across runners and keep batches balanced.
   const count = Math.ceil(selected.length / BATCH_SIZE);
@@ -35,11 +44,14 @@ function main() {
   const plan = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
   if (!Array.isArray(plan.packages)) throw new Error("The plan must contain a package array.");
   const scope = process.env.MACOS_SCOPE;
+  const day = new Date(process.env.SWEEP_TIMESTAMP).getUTCDay();
   const batches = partitionMacosPackages(
     plan.packages.map((item) => item?.name),
     scope,
+    day,
   );
   if (scope === "daily") {
+    plan.macosWeekday = day;
     const selected = new Set(batches.flat());
     plan.macosPackages = plan.packages.map(({ name }) => name).filter((name) => selected.has(name));
     fs.writeFileSync(process.argv[3], JSON.stringify(plan, null, 2) + "\n");

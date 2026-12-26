@@ -1,7 +1,7 @@
 name: Package specs
 
-# Linux and Windows cover every package daily. The Sunday stamp includes
-# portable packages on macOS too. Manual selections always run in full.
+# Linux and Windows cover every package daily. macOS rotates portable
+# packages across the week. Manual selections always run in full.
 #
 # This repository owns no packages. It reports their test outcomes and any
 # infrastructure failures that prevented the sweep from verifying them.
@@ -133,6 +133,7 @@ jobs:
         id: macos_batches
         env:
           MACOS_SCOPE: ${{ (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[full macOS]')) && 'full' || 'daily' }}
+          SWEEP_TIMESTAMP: ${{ github.event.head_commit.timestamp }}
         run: node scripts/partition-macos.js --plan plan.json
       - uses: actions/upload-artifact@v7
         with:
@@ -461,7 +462,7 @@ jobs:
     timeout-minutes: 180
     strategy:
       fail-fast: false
-      max-parallel: 5
+      max-parallel: 2
       matrix:
         batch: ${{ fromJSON(needs.plan.outputs.macos-batches) }}
         os: ${{ fromJSON(needs.plan.outputs.macos-platforms) }}

@@ -44,7 +44,7 @@ function execute(t, plan, scope = "full") {
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const input = path.join(directory, "plan.json"),
     output = path.join(directory, "outputs.txt"),
-    env = { ...process.env, GITHUB_OUTPUT: output, MACOS_SCOPE: scope };
+    env = { ...process.env, GITHUB_OUTPUT: output, MACOS_SCOPE: scope, SWEEP_TIMESTAMP: "2026-12-20T23:59:59Z" };
   for (const key of Object.keys(env)) if (key.toUpperCase() === "CI") delete env[key];
   fs.writeFileSync(input, JSON.stringify(plan));
   const actual = spawnSync(
@@ -62,11 +62,25 @@ test("daily selection preserves the complete plan and defaults new packages to d
   assert.equal(actual.status, 0, actual.stderr);
   const macosPackages = ["terminal", "future-package"];
   assert.deepEqual(JSON.parse(actual.stdout).batches.flat(), macosPackages);
-  assert.deepEqual(JSON.parse(fs.readFileSync(input, "utf8")), { ...plan, macosPackages });
+  assert.deepEqual(JSON.parse(fs.readFileSync(input, "utf8")), { ...plan, macosPackages, macosWeekday: 0 });
   assert.deepEqual(partitionMacosPackages(names, "full").flat(), names);
   assert.throws(() => partitionMacosPackages(names, "typo"));
-  assert.throws(() => partitionMacosPackages(["bookmarks", "bookmarks"], "daily"));
-  assert.deepEqual(partitionMacosPackages(["language-python"], "daily").flat(), []);
+  assert.throws(() => partitionMacosPackages(["bookmarks", "bookmarks"], "daily", 0));
+  for (const day of [undefined, -1, 7, NaN, 1.5])
+    assert.throws(() => partitionMacosPackages(names, "daily", day), /weekday/);
+});
+
+test("each portable package runs exactly once a week regardless of input order", () => {
+  const portable = [...require("./weekly-macos.json"), "language-python", "language-javascript"];
+  const seen = [];
+  for (let day = 0; day < 7; day++) {
+    const names = partitionMacosPackages(["terminal", ...portable], "daily", day).flat();
+    assert(names.includes("terminal"));
+    const selected = names.filter((name) => name !== "terminal").sort();
+    assert.deepEqual(selected, partitionMacosPackages(portable.toReversed(), "daily", day).flat().sort());
+    seen.push(...selected);
+  }
+  assert.deepEqual(seen.sort(), portable.sort());
 });
 
 test("the plan CLI emits a single complete matrix with stable job and artifact names", (t) => {
@@ -127,7 +141,7 @@ test("independent runner batches retain shared steps, bounded concurrency and ev
   assert(block.includes("name: macOS ${{ matrix.batch.id }} (${{ matrix.batch.names }})"));
   assert(block.includes("timeout-minutes: 180"));
   assert(block.includes("fail-fast: false"));
-  assert(block.includes("max-parallel: 5"));
+  assert(block.includes("max-parallel: 2"));
   assert(block.includes("batch: ${{ fromJSON(needs.plan.outputs.macos-batches) }}"));
   assert(block.includes("steps: *package-spec-steps"));
   assert(workflow.includes("run: node scripts/run-macos-batch.js"));

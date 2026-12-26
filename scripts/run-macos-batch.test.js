@@ -27,7 +27,8 @@ test("each planned package runs once even after a failure, crash or spawn error"
 });
 
 test("daily selection and the full plan must match the requested batch exactly", () => {
-  const plan = { packages, macosPackages: ["terminal", "another"] };
+  const plan = { packages, macosWeekday: 0, macosPackages: ["terminal", "another"] };
+  assert.throws(() => runBatch({ ...plan, macosPackages: ["another"] }, "another", () => {}), /weekday/);
   const seen = [];
   const run = (name) => {
     seen.push(name);

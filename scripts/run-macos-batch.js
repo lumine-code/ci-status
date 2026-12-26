@@ -11,7 +11,13 @@ function runBatch(plan, names, run) {
   const batches = partitionMacosPackages(
     plan.packages.map(({ name }) => name),
     plan.macosPackages ? "daily" : "full",
+    plan.macosWeekday,
   );
+  if (plan.macosPackages) {
+    const selected = new Set(batches.flat());
+    if (selected.size !== plan.macosPackages.length || plan.macosPackages.some((name) => !selected.delete(name)))
+      throw new Error("The macOS selection does not match the recorded weekday.");
+  }
   if (!names || !batches.some((batch) => batch.join(" ") === names))
     throw new Error("The requested macOS batch does not match the editor's plan.");
   let failed = false;
