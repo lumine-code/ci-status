@@ -8,7 +8,7 @@ This repository owns no packages; its result artifacts distinguish package regre
 
 - **Discovery from the organization**: sweeps every lumine-code repository whose manifest declares an `engines.lumine` range, so nothing needs editing when a package is added or retired.
 - **Every package, not just the catalogued ones**: covers packages the editor bundles as well as packages the install catalog lists, and both at `master`.
-- **Three platforms**: full daily coverage on Linux and Windows, daily platform-sensitive checks and a weekly rotation of portable packages on macOS.
+- **Three platforms**: full daily coverage on Linux and Windows, daily native checks and a weekly rotation on macOS.
 - **Isolated suites**: each package runs in its own Electron process with a private `LUMINE_HOME` and an individual result file.
 - **Package results**: Linux and Windows use individual jobs. Each macOS job lists its packages and reports their outcomes in the job summary.
 - **Immutable inputs**: discovery fixes each package and editor commit before jobs start; every platform uploads its actual input commits and result, including setup and test failures.
@@ -25,7 +25,9 @@ For a targeted run, save the reviewed `spec-plan` artifact's `plan.json`. To ver
 
 To make the same check in a manual **Package specs** run, generate the input with `node scripts/reviewed-inputs.js <archived-plan.json>`. Supply its JSON output as `expected-inputs`, select exactly the reviewed packages, and set `editor-ref` to the reviewed editor SHA. The optional JSON input is limited to 16 KiB of UTF-8 and is intended for targeted runs. The workflow tests its own discovery against the supplied data before launching platform builds, so a change after the local check still stops the run.
 
-Each push schedules platform-sensitive and unclassified packages on macOS. Each grammar and each package in [weekly-macos.json](scripts/weekly-macos.json) also runs on one stable weekday determined by its name. The UTC date of the push commit selects the day, so a delayed start or retry keeps the same selection. The plan records both `macosWeekday` (Sunday is 0) and `macosPackages`. Manual stamps carry `[full macOS]` and manual **Package specs** runs always honor the complete requested selection.
+Each grammar and each package in [weekly-macos.json](scripts/weekly-macos.json) runs on macOS on one stable weekday determined by its name. All other packages run daily. The UTC date of the push commit selects the day, so a delayed start or retry keeps the same selection. The plan records both `macosWeekday` (Sunday is 0) and `macosPackages`. Manual stamps carry `[full macOS]` and manual **Package specs** runs always honor the complete requested selection.
+
+The value for each weekly package records its required integration matrix in the package repository. Packages marked `full` still test platform behavior on all three systems on every push and pull request. Packages marked `portable` run on Linux for pushes and pull requests and on all three systems for manual and reusable workflows. Packages marked `linux` use a dedicated Linux integration job. The weekly rotation supplements these checks.
 
 The default runners are `ubuntu-latest`, `macos-latest` and `windows-latest`. The standard macOS arm64 runner supports the graphics contexts required by the 3D packages. `macos-26-intel` remains an explicit manual option for CPU-only diagnostic subsets. Select at most one macOS runner in the `platforms` input so logical macOS checks and result artifacts stay unique.
 
@@ -36,6 +38,8 @@ The Linux editor build downloads authenticated APT archives for `xvfb`, `libsecr
 Each source gets 90 seconds for authenticated metadata and 180 seconds for downloads. Metadata or download failures on the configured source switch to official Ubuntu archive endpoints with the same signing configuration. Installation has a 180-second budget and is never retried. Commands have a further 10-second kill grace within a 15-minute setup step. Failure on both sources or during installation stops setup and retains an error result.
 
 After installing a package's dependencies, the runner executes its declared nonempty `pretest` script once with `npm run pretest`, before native rebuild and editor specs. A pretest failure records an error and stops that package's spec launch.
+
+The sweep runs `test/integration` in the editor with Node's test runner. Packages using `spec` continue to run their legacy suite. When both layouts contain tests, each runs in a separate Electron process and either failure fails the package. A `spec` directory containing only fixtures or helpers adds no extra session to a migrated package. An older editor without a Node integration runner cannot verify a migrated suite and reports a failure. Standalone unit tests run in each package's own CI.
 
 If setup stops before the runner, an always-run fallback records an error with the expected commits and any commit metadata it can still observe. Unknown observations stay null, test execution remains unattested, and any earlier runner report is preserved.
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // Run one Electron spec process in its own process group. The editor reports a
-// definitive status after Jasmine has flushed its output; at that point every
+// definitive status after the runner has flushed its output; at that point every
 // remaining process is an orphaned helper and the whole group can be reaped.
 
 const { spawn, spawnSync } = require("child_process");

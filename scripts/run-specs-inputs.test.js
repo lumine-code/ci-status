@@ -10,7 +10,15 @@ const vm = require("node:vm");
 
 function fixture(
   t,
-  { hasSpecs = true, pretest, specPackages = [], completionReporter, testRunner } = {},
+  {
+    hasSpecs = true,
+    integration = false,
+    legacyTest = false,
+    pretest,
+    specPackages = [],
+    completionReporter,
+    testRunner,
+  } = {},
 ) {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "lumine-ci-inputs-"));
   assert.equal(path.dirname(temporary), path.resolve(os.tmpdir()));
@@ -83,12 +91,25 @@ function fixture(
     const runners = path.join(editor, "spec", "runners");
     fs.mkdirSync(runners, { recursive: true });
     fs.writeFileSync(
-      path.join(runners, "jasmine-test-runner.js"),
+      path.join(runners, integration ? "renderer-test-runner.js" : "jasmine-test-runner.js"),
       'process.stderr.write("LUMINE_TEST_EXIT_STATUS=0\\n");',
     );
   }
   if (hasSpecs) fs.mkdirSync(path.join(repository, "spec"));
-  const content = path.join(repository, hasSpecs ? "spec/example.js" : "fixture.txt");
+  if (legacyTest) {
+    fs.mkdirSync(path.join(repository, "spec", "nested"));
+    fs.writeFileSync(path.join(repository, "spec", "nested", "old-spec.jsx"), "legacy");
+  }
+  if (integration) {
+    fs.mkdirSync(path.join(repository, "test", "integration"), { recursive: true });
+    if (hasSpecs) fs.writeFileSync(path.join(repository, "spec", "helper.js"), "helper");
+  }
+  const relative = integration
+    ? "test/integration/example.test.js"
+    : hasSpecs
+      ? "spec/example.js"
+      : "fixture.txt";
+  const content = path.join(repository, relative);
   fs.writeFileSync(content, "planned bytes");
   const plannedSha = commit(repository, "Planned package");
   fs.writeFileSync(content, "later branch bytes");
@@ -112,6 +133,7 @@ function fixture(
   return {
     temporary,
     repository,
+    relative,
     editor,
     editorSha,
     plan,
@@ -249,11 +271,12 @@ function execute(f, options = {}) {
             "prepared",
           );
         assert.equal(
-          fs.readFileSync(path.join(checkout, "spec", "example.js"), "utf8"),
+          fs.readFileSync(path.join(checkout, f.relative), "utf8"),
           "planned bytes",
         );
         launchPeers = settings.env.LUMINE_TEST_PACKAGES;
         launched = true;
+        if (options.suiteStatuses) return { status: options.suiteStatuses.shift() };
         return { status: options.specsStatus ?? (options.specsFail ? 1 : 0) };
       }
       throw new Error(`Unexpected process: ${command} ${JSON.stringify(args)}`);
@@ -288,6 +311,45 @@ function execute(f, options = {}) {
     output,
   };
 }
+
+test("Node integrations run with completion checks even when spec only contains helpers", (t) => {
+  for (const hasSpecs of [false, true]) {
+    const f = fixture(t, { integration: true, completionReporter: true, hasSpecs });
+    const r = execute(f);
+    const launches = r.events.filter(
+      ({ args }) => path.basename(args[0]) === "run-headless-specs.js",
+    );
+    assert.equal(r.exitCode, 0, r.stderr);
+    assert.equal(launches.length, 1);
+    assert.ok(launches[0].args.at(-1).endsWith(path.join("test", "integration") + "'"));
+    assert.ok(launches[0].args.includes("--require-completion"));
+    assert.equal(r.report.results[0].status, "passed");
+  }
+});
+
+test("an older editor cannot silently skip a migrated suite", (t) => {
+  const r = execute(fixture(t, { integration: true }));
+  assert.equal(r.launched, false);
+  assert.equal(r.exitCode, 1);
+  assert.equal(r.report.results[0].status, "failed");
+  assert.match(r.report.results[0].message, /cannot run node:test/);
+});
+
+test("mixed suites run separately and either failure fails the package", (t) => {
+  for (const statuses of [[125, 0], [0, 1]]) {
+    const f = fixture(t, { integration: true, legacyTest: true, completionReporter: true });
+    const r = execute(f, { suiteStatuses: [...statuses] });
+    const launches = r.events.filter(
+      ({ args }) => path.basename(args[0]) === "run-headless-specs.js",
+    );
+    assert.equal(launches.length, 2);
+    assert.ok(launches[0].args.at(-1).endsWith(path.join("test", "integration") + "'"));
+    assert.ok(launches[1].args.at(-1).endsWith(path.sep + "spec'"));
+    assert.equal(r.exitCode, 1);
+    assert.equal(r.report.results[0].status, "failed");
+    assert.match(r.report.results[0].message, statuses[0] ? /without reporting/ : /^spec: /);
+  }
+});
 
 test("the stock runner requires completion and retains an explicit error when it is missing", (t) => {
   const { MISSING_COMPLETION_STATUS } = require("./run-headless-specs");

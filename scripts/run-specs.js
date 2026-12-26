@@ -3,7 +3,7 @@
 // Run one package or one local shard of the plan produced by `plan-specs.js`.
 //
 // Each package is checked out at its planned commit, its dependencies installed, and
-// its Jasmine suite run inside the prebuilt editor checkout — the same
+// its integration suites run inside the prebuilt editor checkout — the same
 // invocation every package's own CI uses, so a failure here means the same
 // thing it would there. Every checkout is discarded afterwards, which also keeps
 // a local multi-package shard from filling its machine with `node_modules`.
@@ -341,15 +341,38 @@ function observeSpecPackageShas(home, names) {
   );
 }
 
-function runSpecs(specDirectory, editorDirectory, options, environment, testRunner) {
-  const stockRunner = "runners/jasmine-test-runner";
-  const runnerPath = path.join(editorDirectory, "spec", `${stockRunner}.js`);
-  // An exact historical editor ref can predate completion reporting. A custom
-  // runner can also return its result as an exit code without a Jasmine marker.
+function integrationSuites(directory) {
+  const suites = [];
+  if (fs.existsSync(path.join(directory, "test/integration"))) suites.push("test/integration");
+  const spec = path.join(directory, "spec");
+  // A migrated package can still ship fixtures or helper modules under spec.
+  if (
+    fs.existsSync(spec) &&
+    (!suites.length || fs.globSync("**/*-spec.{js,jsx}", { cwd: spec }).length)
+  ) {
+    suites.push("spec");
+  }
+  return suites;
+}
+
+function runSpecs(directory, suite, editorDirectory, options, environment, testRunner) {
+  const specDirectory = path.join(directory, suite);
+  const legacy = "runners/jasmine-test-runner";
+  const native = "runners/renderer-test-runner";
+  const stock = !testRunner || testRunner === legacy || testRunner === native;
+  const nodeSuite = suite === "test/integration";
+  const runnerPath = path.join(editorDirectory, "spec", nodeSuite ? native + ".js" : legacy + ".js");
+  // Older editors can report a passing empty legacy suite for an unknown path.
+  if (stock && nodeSuite && !fs.existsSync(runnerPath)) {
+    return { code: 1, message: "The selected editor cannot run node:test integrations." };
+  }
+  // Historical spec runners may predate completion reporting. Custom runners
+  // can also report their result solely through the process exit code.
   const requireCompletion =
-    (!testRunner || testRunner === stockRunner) &&
-    fs.existsSync(runnerPath) &&
-    fs.readFileSync(runnerPath, "utf8").includes("LUMINE_TEST_EXIT_STATUS=");
+    stock &&
+    (nodeSuite ||
+      (fs.existsSync(runnerPath) &&
+        fs.readFileSync(runnerPath, "utf8").includes("LUMINE_TEST_EXIT_STATUS=")));
   const prefix = [];
   if (process.platform === "linux") prefix.push("xvfb-run", "--auto-servernum");
   const command = `${prefix.join(" ")} npm start -- --test ${quote(specDirectory)}`.trim();
@@ -475,10 +498,10 @@ function runPlan(options, report, save) {
         save();
 
         verifySpecPackageNames(directory, specPackages);
-        const specDirectory = path.join(directory, "spec");
-        if (!fs.existsSync(specDirectory)) {
+        const suites = integrationSuites(directory);
+        if (!suites.length) {
           record.status = "skipped";
-          record.message = "no spec directory";
+          record.message = "no integration suite";
           return;
         }
 
@@ -548,13 +571,20 @@ function runPlan(options, report, save) {
             return;
           }
         }
-        const specs = runSpecs(specDirectory, editorDirectory, options, environment, lumineTestRunner);
-        if (specs.code !== 0) {
-          record.status = "failed";
-          record.message = specs.message;
-        } else {
-          record.status = "passed";
+        const failures = [];
+        for (const suite of suites) {
+          const result = runSpecs(
+            directory,
+            suite,
+            editorDirectory,
+            options,
+            environment,
+            lumineTestRunner,
+          );
+          if (result.code !== 0) failures.push(`${suite}: ${result.message}`);
         }
+        record.status = failures.length ? "failed" : "passed";
+        if (failures.length) record.message = failures.join("; ");
         record.shaAfter = capture("git", ["rev-parse", "HEAD"], directory);
         record.editorShaAfter = capture("git", ["rev-parse", "HEAD"], editorDirectory);
         if (specPackages.length > 0)
