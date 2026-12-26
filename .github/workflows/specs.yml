@@ -274,6 +274,7 @@ jobs:
 
   specs-linux:
     # Keep one matrix per platform to stay below the job expansion limit.
+    # Six Linux, six Windows and two macOS jobs leave capacity for other repositories.
     name: ${{ matrix.package }} (Linux)
     needs: [plan, editor-linux]
     if: ${{ !cancelled() && needs.editor-linux.result == 'success' && needs.plan.outputs.count > 0 && contains(fromJSON(needs.plan.outputs.platforms), 'ubuntu-latest') }}
@@ -281,6 +282,7 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
+      max-parallel: 6
       matrix:
         package: ${{ fromJSON(needs.plan.outputs.packages) }}
         os: [ubuntu-latest]
@@ -476,6 +478,7 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
+      max-parallel: 6
       matrix:
         package: ${{ fromJSON(needs.plan.outputs.packages) }}
         os: [windows-latest]

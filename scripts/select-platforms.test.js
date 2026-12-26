@@ -136,6 +136,22 @@ function job(name) {
   return sections[1].split(/^  [a-zA-Z0-9-]+:/m)[0];
 }
 
+test("one sweep limits package jobs to fourteen while retaining the complete matrices", () => {
+  let total = 0;
+  for (const [platform, expected] of [["linux", 6], ["windows", 6], ["macos", 2]]) {
+    const specs = job(`specs-${platform}`);
+    const limits = [...specs.matchAll(/^      max-parallel: (\d+)$/gm)];
+    assert.equal(limits.length, 1, platform);
+    const limit = Number(limits[0][1]);
+    assert.equal(limit, expected, platform);
+    total += limit;
+    assert.match(specs, /^      fail-fast: false$/m);
+    if (platform !== "macos")
+      assert(specs.includes("package: ${{ fromJSON(needs.plan.outputs.packages) }}"));
+  }
+  assert.equal(total, 14);
+});
+
 test("each package matrix waits for its own editor build and uses its artifact", () => {
   assert(workflow.includes("default: " + DEFAULT_PLATFORMS.join(",")));
   assert(workflow.includes("run: node scripts/select-platforms.js"));
