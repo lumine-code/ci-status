@@ -391,7 +391,7 @@ function runSpecs(directory, suite, editorDirectory, options, environment, testR
       command,
     ],
     __dirname,
-    environment,
+    nodeSuite ? environment : { ...environment, LUMINE_JASMINE_REPORTER: "list" },
   );
   const { code } = result;
   if (requireCompletion && code === MISSING_COMPLETION_STATUS) {
@@ -554,7 +554,6 @@ function runPlan(options, report, save) {
         const environment = {
           ...process.env,
           LUMINE_HOME: home,
-          LUMINE_JASMINE_REPORTER: "list",
           LUMINE_RESOURCE_PATH: editorDirectory,
           LUMINE_TEST_PACKAGES: specPackages.join(" "),
         };

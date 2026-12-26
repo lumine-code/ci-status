@@ -54,11 +54,6 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}-${{ contains(github.event.head_commit.message, '[full macOS]') }}
   cancel-in-progress: true
 
-env:
-  # One line per spec instead of dots: with a hundred suites in one log, a hang
-  # has to point at the spec it hung on.
-  LUMINE_JASMINE_REPORTER: list
-
 jobs:
   plan:
     name: Resolve the fleet
